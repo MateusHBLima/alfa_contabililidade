@@ -3308,7 +3308,7 @@ $('#btn-cancelada')?.addEventListener('click', async () => {
 //   - um .zip com todas as notas 100% conferidas. Nota com item nao conferido fica
 //     de fora de proposito: palpite do sistema nao entra no Questor como decisao.
 
-const xc = { competencia: '', filtro: 'todas', notas: [], notaId: null };
+const xc = { competencia: '', filtro: 'todas', notas: [], notaId: null, envios: {}, enviando: false };
 
 const situacaoXc = (n) =>
   n.itens_sem_cfop > 0 ? { k: 'bloqueada', txt: `▲ ${n.itens_sem_cfop} item(ns) sem CFOP`, cls: 'selo-bloqueado', ic: '▲' }
@@ -3352,6 +3352,13 @@ async function carregarListaXc() {
     corpo.innerHTML = `<tr><td colspan="6" class="vazio">Não consegui listar as notas: ${esc(e.message)}</td></tr>`;
     return;
   }
+  xc.envios = {};
+  if (pode('questor.enviar')) {
+    try {
+      const lista = await api(`/api/empresas/${estado.empresaId}/questor/envios?competencia=${xc.competencia}`);
+      xc.envios = Object.fromEntries(lista.map((e) => [e.nota_id, e]));
+    } catch { /* sem a marca de enviada; o botão continua */ }
+  }
   renderListaXc();
 }
 
@@ -3362,6 +3369,9 @@ function renderListaXc() {
   $('#xc-resumo').textContent =
     `${prontas} de ${xc.notas.length} nota(s) prontas para exportar — entram no .zip só as que têm todos os itens conferidos.`;
   $('#xc-baixar-zip').disabled = prontas === 0;
+  const btnQ = $('#xc-enviar-questor');
+  btnQ.classList.toggle('hidden', !pode('questor.enviar'));
+  btnQ.disabled = xc.enviando || paraOQuestor().length === 0;
 
   const lista = com.filter((x) => xc.filtro === 'todas' || (xc.filtro === 'prontas' ? x.s.k === 'pronta' : x.s.k !== 'pronta'));
   if (lista.length === 0) {
@@ -3376,7 +3386,8 @@ function renderListaXc() {
     <td class="mono">${esc(n.numero ?? '—')}</td>
     <td>${esc(n.emit_nome ?? n.emit_cnpj)}</td>
     <td class="num">${n.total_itens}</td>
-    <td><span class="selo ${s.cls}"><span class="ic">${s.ic}</span>${esc(s.txt)}</span></td>
+    <td><span class="selo ${s.cls}"><span class="ic">${s.ic}</span>${esc(s.txt)}</span>${xc.envios[n.id]?.situacao === 'enviado'
+      ? ' <span class="selo selo-conferido" title="Enviada ao Questor pelo Alfa Fiscal">⇪ no Questor</span>' : ''}</td>
     <td style="text-align:right;white-space:nowrap">
       <button class="btn sm" data-xc-ver="${n.id}">Ver XML</button>
       ${s.k === 'pendente' || s.k === 'bloqueada' ? `<button class="btn sm sutil" data-xc-tratar="${n.id}">Tratar →</button>` : ''}
@@ -3442,6 +3453,49 @@ $('#xc-competencia').addEventListener('change', async (e) => {
   await carregarListaXc();
 });
 $$('#xc-filtro button').forEach((b) => b.addEventListener('click', () => definirFiltroXc(b.dataset.xc)));
+// 30/11 (Taís e Mateus): manda ao Questor, pelo SYN, as notas 100% conferidas do mês que
+// ainda não foram. Uma por vez, com a rota de nota (cada envio fica registrado); nota sem
+// complemento padrão para o CFOP é recusada pelo servidor e aparece no resumo.
+function paraOQuestor() {
+  return xc.notas.filter((n) => situacaoXc(n).k === 'pronta' && !n.cancelada_em && Number(n.estorno) !== 1
+    && xc.envios[n.id]?.situacao !== 'enviado');
+}
+
+$('#xc-enviar-questor').addEventListener('click', async () => {
+  if (!estado.empresaId || !xc.competencia) return alerta('Escolha uma empresa e um mês.');
+  const alvo = paraOQuestor();
+  if (alvo.length === 0) return alerta('Não há nota conferida deste mês para mandar ao Questor.');
+  const mes = `${MESES[Number(xc.competencia.slice(5)) - 1] ?? xc.competencia.slice(5)} de ${xc.competencia.slice(0, 4)}`;
+  const ok = await confirmar({
+    titulo: 'Enviar ao Questor',
+    corpo: `<p class="dialogo-texto">Vou mandar <b>${alvo.length}</b> nota(s) 100% conferida(s) de ${esc(mes)} ao Questor, com a natureza completa.</p>
+      <p class="dialogo-texto">Depois a Alfa importa em <b>Arquivos › Questor › Syn › Importar Dados Fiscais</b>.
+      Não importe o XML dessas notas no Questor, senão elas entram duas vezes.</p>`,
+    ok: 'Enviar',
+  });
+  if (!ok) return;
+  xc.enviando = true;
+  $('#xc-enviar-questor').disabled = true;
+  let enviadas = 0;
+  const recusadas = [];
+  for (const [i, n] of alvo.entries()) {
+    $('#xc-resumo').textContent = `Enviando ao Questor: ${i + 1} de ${alvo.length}…`;
+    try {
+      await api(`/api/notas/${n.id}/questor/enviar`, { method: 'POST' });
+      enviadas++;
+    } catch (e) {
+      recusadas.push(`NF ${n.numero ?? '—'} (${n.emit_nome ?? n.emit_cnpj}): ${e.message}`);
+    }
+    await new Promise((r) => setTimeout(r, 1100)); // o SYN aceita 2 chamadas por segundo
+  }
+  xc.enviando = false;
+  await carregarListaXc();
+  const partes = [`${enviadas} de ${alvo.length} nota(s) enviada(s) ao Questor.`];
+  if (recusadas.length) partes.push(`Não foram: ${recusadas.slice(0, 5).join(' · ')}${recusadas.length > 5 ? ` · e mais ${recusadas.length - 5}` : ''}.`);
+  if (enviadas) partes.push('Agora é importar no Questor: Arquivos › Questor › Syn › Importar Dados Fiscais.');
+  await avisar(partes.join(' '), 'Enviar ao Questor');
+});
+
 $('#xc-baixar-zip').addEventListener('click', () => {
   if (!estado.empresaId || !xc.competencia) return alerta('Escolha uma empresa e um mês.');
   baixar(`/api/empresas/${estado.empresaId}/xml-corrigidos.zip?competencia=${xc.competencia}`);
