@@ -356,9 +356,76 @@ describe('rotas do Questor SYN', () => {
     expect(db.consultar(`SELECT dado_id FROM questor_envios WHERE id = '${envio.id}'`)).toEqual([{ dado_id: '1448013' }]);
   });
 
+  it('leitura dos dados do escritório e pedido de acesso automático ao cadastrar empresa', async () => {
+    extra = CONFIG;
+    const chamadas: { url: string; body: any }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      chamadas.push({ url, body: init.body ? JSON.parse(String(init.body)) : null });
+      if (url.endsWith('gerartoken')) return new Response('"tok"', { status: 200 });
+      if (url.includes('/api/v2/dados/empresa/buscar')) return new Response(JSON.stringify({ success: true, data: [] }), { status: 200 });
+      return new Response(JSON.stringify({ success: true, data: { id: 9 } }), { status: 200 });
+    }));
+    // Cadastrar empresa pede o acesso dos 9 grupos sozinho.
+    let r = await req('/api/empresas', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cnpj: '09.611.919/0001-96', razaoSocial: 'Empresa Nova Ltda', perfil: 'revenda' }) });
+    expect(r.status).toBe(201);
+    const nova = (await r.json()) as any;
+    expect(nova.questorAcesso).toBe(true);
+    const pedidos = chamadas.filter((x) => x.url.endsWith('solicitaracesso')).map((x) => x.body);
+    expect(pedidos.map((b) => b.grupoLayout)).toEqual([1, 100, 200, 201, 202, 203, 210, 300, 301]);
+    expect(pedidos.every((b) => b.cnpjCliente === '09.611.919/0001-96')).toBe(true);
+    expect(db.consultar(`SELECT valor_depois FROM auditoria WHERE entidade = 'empresa' AND entidade_id = '${nova.id}' AND acao = 'exportar'`))
+      .toEqual([{ valor_depois: 'Questor SYN · pedido de acesso no cadastro (todos os grupos) · 9 de 9 aceitos' }]);
+
+    // Sem o SYN configurado, o cadastro segue normal e não chama nada.
+    extra = {};
+    chamadas.length = 0;
+    r = await req('/api/empresas', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cnpj: '57.873.413/0001-06', razaoSocial: 'Outra Ltda', perfil: 'revenda' }) });
+    expect(r.status).toBe(201);
+    expect(((await r.json()) as any).questorAcesso).toBe(false);
+    expect(chamadas).toHaveLength(0);
+    extra = CONFIG;
+
+    // Leitura: só GET, com os filtros passados ao SYN.
+    chamadas.length = 0;
+    r = await req(`/api/empresas/${empresaId}/questor/dados?grupo=200&tipo=1&de=01/11/2026&ate=30/11/2026`);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ status: 200, resposta: { success: true, data: [] } });
+    const u = new URL(chamadas.at(-1)!.url);
+    expect(u.pathname).toBe('/api/v2/dados/empresa/buscar');
+    expect(Object.fromEntries(u.searchParams)).toEqual({ Cnpj: '11.222.333/0001-81', GrupoLayout: '200', TipoDadosBusca: '1', DataInicial: '01/11/2026', DataFinal: '30/11/2026', Take: '20' });
+  });
+
+  it('envios do mês: último envio de cada nota, para o botão não mandar duas vezes', async () => {
+    await req(`/api/empresas/${empresaId}/naturezas`, {
+      method: 'PUT', body: JSON.stringify({ naturezas: [
+        { cfop: '1556', complemento: '008', padrao: true }, { cfop: '1102', complemento: '002', padrao: true },
+        { cfop: '1403', complemento: '002', padrao: true },
+      ] }),
+    });
+    extra = CONFIG;
+    let falhar = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('gerartoken')) return new Response('"tok"', { status: 200 });
+      return falhar
+        ? new Response(JSON.stringify({ mensagem: 'fora do ar' }), { status: 503 })
+        : new Response(JSON.stringify({ success: true, data: { dadosId: 5 } }), { status: 200 });
+    }));
+    const comp = (db.consultar(`SELECT competencia FROM notas WHERE id = '${notaId()}'`) as any[])[0].competencia;
+    expect((await req(`/api/notas/${notaId()}/questor/enviar`, { method: 'POST' })).status).toBe(502);
+    let lista = (await (await req(`/api/empresas/${empresaId}/questor/envios?competencia=${comp}`)).json()) as any[];
+    expect(lista.map((e) => [e.nota_id, e.situacao])).toEqual([[notaId(), 'erro']]);
+    falhar = false;
+    expect((await req(`/api/notas/${notaId()}/questor/enviar`, { method: 'POST' })).status).toBe(200);
+    lista = (await (await req(`/api/empresas/${empresaId}/questor/envios?competencia=${comp}`)).json()) as any[];
+    expect(lista).toHaveLength(1);
+    expect(lista[0]).toMatchObject({ nota_id: notaId(), situacao: 'enviado', dado_id: '5' });
+    expect((await req(`/api/empresas/${empresaId}/questor/envios?competencia=2026-13x`)).status).toBe(400);
+    expect(await (await req(`/api/empresas/${empresaId}/questor/envios?competencia=1999-01`)).json()).toEqual([]);
+  });
+
   it('sem a permissão, nada das rotas do Questor', async () => {
     db.consultar(`DELETE FROM papel_permissoes WHERE permissao = 'questor.enviar'`);
-    for (const [c, m] of [[`/api/questor/syn`, 'GET'], [`/api/notas/${notaId()}/questor/arquivo`, 'GET'], [`/api/notas/${notaId()}/questor/enviar`, 'POST'], [`/api/empresas/${empresaId}/questor/acesso`, 'POST']] as const) {
+    for (const [c, m] of [[`/api/questor/syn`, 'GET'], [`/api/notas/${notaId()}/questor/arquivo`, 'GET'], [`/api/notas/${notaId()}/questor/enviar`, 'POST'], [`/api/empresas/${empresaId}/questor/acesso`, 'POST'], [`/api/empresas/${empresaId}/questor/dados`, 'GET'], [`/api/empresas/${empresaId}/questor/envios?competencia=2026-11`, 'GET']] as const) {
       expect((await req(c, { method: m })).status, c).toBe(403);
     }
   });

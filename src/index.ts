@@ -1939,7 +1939,37 @@ app.post('/api/empresas', async (c) => {
       console.error(`busca automática não ligou no cadastro de ${id}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  return c.json({ id, buscaAutomaticaDesde }, 201);
+
+  // 30/11 (Mateus): empresa nova já pede o acesso ao Questor pelo SYN, todos os grupos, em
+  // segundo plano para não atrasar o cadastro. Só se o SYN estiver configurado. Se o
+  // Questor recusar, o cadastro vale assim mesmo e o resumo fica na trilha.
+  let questorAcesso = false;
+  const cfgSyn = configSyn(c.env);
+  if (cfgSyn.ok) {
+    const repo = c.get('repo');
+    const tarefa = (async () => {
+      const cliente = new ClienteSyn(cfgSyn.cfg);
+      const grupos = Object.keys(GRUPOS_SYN).map(Number);
+      let aceitos = 0;
+      for (const g of grupos) {
+        try { await cliente.solicitarAcesso(cnpj, g); aceitos++; } catch (e) {
+          console.error(`SYN: pedido de acesso ${g} de ${id} recusado: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      await repo.auditoria().registrar({
+        tenantId: repo.contexto.sessao.tenantId, usuarioId: repo.contexto.sessao.usuarioId,
+        usuarioEmail: repo.contexto.sessao.email, acao: 'exportar', entidade: 'empresa', entidadeId: id,
+        valorDepois: `Questor SYN · pedido de acesso no cadastro (todos os grupos) · ${aceitos} de ${grupos.length} aceitos`,
+        origem: 'sistema', ip: repo.contexto.ip, requestId: repo.contexto.requestId,
+      });
+    })().catch((e) => console.error(`SYN: pedido de acesso no cadastro de ${id} falhou: ${e instanceof Error ? e.message : String(e)}`));
+    // No Worker roda depois da resposta; fora dele (testes) espera aqui.
+    let emSegundoPlano = false;
+    try { c.executionCtx.waitUntil(tarefa); emSegundoPlano = true; } catch { /* sem ExecutionContext */ }
+    if (!emSegundoPlano) await tarefa;
+    questorAcesso = true;
+  }
+  return c.json({ id, buscaAutomaticaDesde, questorAcesso }, 201);
 });
 
 app.patch('/api/empresas/:id', async (c) => {
@@ -3840,13 +3870,9 @@ app.get('/api/empresas/:id/questor/acesso', async (c) => {
  * sem corpo, só entradas (200). Um grupo recusado não impede os outros; o resultado
  * de cada grupo volta na resposta e o resumo fica na trilha.
  */
-app.post('/api/empresas/:id/questor/acesso', async (c) => {
-  exigir(c.get('sessao'), 'questor.enviar');
+async function pedirAcessoSyn(c: any, cnpj: string, gruposBrutos: unknown, entidade: string, entidadeId: string) {
   const repo = c.get('repo');
-  const empresa = await repo.obterEmpresa(c.req.param('id'));
-  if (!empresa) return c.json({ erro: 'empresa não encontrada' }, 404);
-  const corpo = (await c.req.json().catch(() => ({}))) as { grupos?: unknown };
-  const grupos = gruposPedidos(corpo?.grupos);
+  const grupos = gruposPedidos(gruposBrutos);
   if (!grupos) return c.json({ erro: 'grupo inválido', validos: Object.keys(GRUPOS_SYN).map(Number) }, 400);
   const s = clienteSyn(c);
   if ('resposta' in s) return s.resposta;
@@ -3854,7 +3880,7 @@ app.post('/api/empresas/:id/questor/acesso', async (c) => {
   const resultados: { grupo: number; nome: string; status: number; resposta?: unknown; erro?: string }[] = [];
   for (const grupo of grupos) {
     try {
-      const r = await s.cliente.solicitarAcesso(empresa.cnpj, grupo);
+      const r = await s.cliente.solicitarAcesso(cnpj, grupo);
       resultados.push({ grupo, nome: GRUPOS_SYN[grupo]!, status: r.status, resposta: r.corpo });
     } catch (e) {
       if (!(e instanceof ErroSyn)) throw e;
@@ -3864,12 +3890,40 @@ app.post('/api/empresas/:id/questor/acesso', async (c) => {
   const aceitos = resultados.filter((r) => !r.erro).length;
   await repo.auditoria().registrar({
     tenantId: repo.contexto.sessao.tenantId, usuarioId: repo.contexto.sessao.usuarioId,
-    usuarioEmail: repo.contexto.sessao.email, acao: 'exportar', entidade: 'empresa', entidadeId: empresa.id,
+    usuarioEmail: repo.contexto.sessao.email, acao: 'exportar', entidade, entidadeId,
     valorDepois: `Questor SYN · pedido de acesso (${grupos.map((g) => GRUPOS_SYN[g]).join(', ')}) · ${aceitos} de ${grupos.length} aceitos`,
     origem: 'manual', ip: repo.contexto.ip, requestId: repo.contexto.requestId,
   });
   if (!aceitos) return c.json({ erro: resultados[0]?.erro ?? 'o Questor recusou', resultados }, 502);
   return c.json({ status: 200, aceitos, resultados, resposta: resultados.length === 1 ? resultados[0]!.resposta : undefined });
+}
+
+app.post('/api/empresas/:id/questor/acesso', async (c) => {
+  exigir(c.get('sessao'), 'questor.enviar');
+  const empresa = await c.get('repo').obterEmpresa(c.req.param('id'));
+  if (!empresa) return c.json({ erro: 'empresa não encontrada' }, 404);
+  const corpo = (await c.req.json().catch(() => ({}))) as { grupos?: unknown };
+  return pedirAcessoSyn(c, empresa.cnpj, corpo?.grupos, 'empresa', empresa.id);
+});
+
+/**
+ * Só leitura: o que o escritório publicou no SYN para esta empresa (dados do escritório).
+ * Filtros opcionais: ?grupo=&tipo=&de=&ate=&take= (passam direto para o SYN).
+ */
+app.get('/api/empresas/:id/questor/dados', async (c) => {
+  exigir(c.get('sessao'), 'questor.enviar');
+  const empresa = await c.get('repo').obterEmpresa(c.req.param('id'));
+  if (!empresa) return c.json({ erro: 'empresa não encontrada' }, 404);
+  const num = (v: string | undefined) => (v === undefined || v === '' || !Number.isFinite(Number(v)) ? undefined : Number(v));
+  const s = clienteSyn(c);
+  if ('resposta' in s) return s.resposta;
+  try {
+    const r = await s.cliente.buscarDadosEscritorio(empresa.cnpj, {
+      grupo: num(c.req.query('grupo')), tipo: num(c.req.query('tipo')),
+      de: c.req.query('de') || undefined, ate: c.req.query('ate') || undefined, take: num(c.req.query('take')),
+    });
+    return c.json({ status: r.status, resposta: r.corpo });
+  } catch (e) { return erroDoSyn(c, e); }
 });
 
 /** Manda UMA nota ao Questor pelo SYN. Cada envio fica registrado; reenviar cria outra linha. */
@@ -3924,6 +3978,32 @@ app.get('/api/notas/:id/questor/envios', async (c) => {
       WHERE e.tenant_id = ? AND e.nota_id = ? ORDER BY e.criado_em DESC`,
   ).bind(c.get('sessao').tenantId, nota.nota.id).all();
   return c.json(results);
+});
+
+/**
+ * Último envio ao Questor de cada nota da empresa num mês (tela XML corrigido, botão
+ * "Enviar conferidas ao Questor", 30/11). Só o que precisa para marcar a nota e não
+ * mandar duas vezes.
+ */
+app.get('/api/empresas/:id/questor/envios', async (c) => {
+  exigir(c.get('sessao'), 'questor.enviar');
+  const empresa = await c.get('repo').obterEmpresa(c.req.param('id'));
+  if (!empresa) return c.json({ erro: 'empresa não encontrada' }, 404);
+  const competencia = c.req.query('competencia') ?? '';
+  if (!/^\d{4}-\d{2}$/.test(competencia)) return c.json({ erro: 'competência AAAA-MM' }, 400);
+  const { results } = await c.env.DB.prepare(
+    `SELECT e.nota_id, e.situacao, e.criado_em, e.dado_id
+       FROM questor_envios e JOIN notas n ON n.id = e.nota_id
+      WHERE e.tenant_id = ? AND e.empresa_id = ? AND n.competencia = ?
+      ORDER BY e.criado_em DESC`,
+  ).bind(c.get('sessao').tenantId, empresa.id, competencia).all<any>();
+  // Vale o último envio de cada nota; um "enviado" anterior a um erro continua valendo.
+  const porNota = new Map<string, any>();
+  for (const e of results) {
+    const atual = porNota.get(e.nota_id);
+    if (!atual || (atual.situacao !== 'enviado' && e.situacao === 'enviado')) porNota.set(e.nota_id, e);
+  }
+  return c.json([...porNota.values()]);
 });
 
 /** Pergunta ao Questor como ficou um envio e guarda a resposta. */

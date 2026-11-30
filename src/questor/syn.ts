@@ -193,6 +193,21 @@ export class ClienteSyn {
     const q = new URLSearchParams({ DadoId: dadoId });
     return this.chamar('GET', `/api/v2/dados/buscar-log-e-status-dados?${q}`);
   }
+
+  /**
+   * Lê o que o escritório publicou no SYN para esta empresa (GET /api/v2/dados/empresa/buscar,
+   * tag "Empresa | DadosEscritorio"). Só leitura. Os filtros vão como vierem; o swagger não
+   * documenta o formato da data nem o significado de TipoDadosBusca (0, 1, 2).
+   */
+  buscarDadosEscritorio(cnpjCliente: string, filtros: { grupo?: number; tipo?: number; de?: string; ate?: string; take?: number }) {
+    const q = new URLSearchParams({ Cnpj: cnpjFormatado(cnpjCliente) });
+    if (filtros.grupo !== undefined) q.set('GrupoLayout', String(filtros.grupo));
+    if (filtros.tipo !== undefined) q.set('TipoDadosBusca', String(filtros.tipo));
+    if (filtros.de) q.set('DataInicial', filtros.de);
+    if (filtros.ate) q.set('DataFinal', filtros.ate);
+    q.set('Take', String(Math.min(Math.max(filtros.take ?? 20, 1), 100)));
+    return this.chamar('GET', `/api/v2/dados/empresa/buscar?${q}`);
+  }
 }
 
 /** O id do dado postado, para acompanhar depois; aceita número ou texto em algumas formas. */
