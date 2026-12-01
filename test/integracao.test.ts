@@ -6955,6 +6955,86 @@ describe('16/11: complemento da natureza (contábil), lista por empresa e permis
     const req2 = como(await entrar('leitura@alfacontabil.net'));
     expect(((await (await req2(`/api/notas/${nota}`)).json()) as any).naturezas).toHaveLength(1);
   });
+
+  it('01/12: empresa sempre à vista troca o padrão pelo par, e a extensão vai na nota toda', async () => {
+    const empresaId = await repo.criarEmpresa({ cnpj: '11222333000181', razaoSocial: 'EMPRESA TESTE', uf: 'SC', perfil: 'revenda' });
+    await importarArquivos(repo, r2 as any, empresaId, [{ nome: 'a.xml', conteudo: outraNota(XML, '73') }]);
+    const req = como(await entrar('contadora@alfacontabil.net'));
+    await req(`/api/empresas/${empresaId}/naturezas`, put({ naturezas: [
+      { cfop: '1102', complemento: '001', descricao: 'Compra para comerc - a vista' },
+      { cfop: '1102', complemento: '002', descricao: 'Compra para comerc - a prazo', padrao: true },
+      { cfop: '1556', complemento: '007', descricao: 'Compra mat. p/ uso/consumo DESP. ADM. a Vista' },
+      { cfop: '1556', complemento: '008', descricao: 'Compra mat. p/ uso/consumo DESP. ADM. a Prazo', padrao: true },
+      { cfop: '1556', complemento: '001', descricao: 'Compra de material para uso ou consumo' },
+      { cfop: '1910', complemento: '001', descricao: 'Entrada de bonificação, doação ou brinde', padrao: true },
+    ] }));
+    const nota = (db.consultar('SELECT id FROM notas')[0] as any).id;
+    const itens = db.consultar<any>('SELECT id FROM itens WHERE nota_id = ? ORDER BY n_item', nota).map((r) => r.id);
+    expect(itens.length).toBeGreaterThanOrEqual(2);
+    db.consultar("UPDATE itens SET cfop_novo = '1102', complemento = NULL WHERE nota_id = ?", nota);
+    db.consultar("UPDATE itens SET cfop_novo = '1556' WHERE id = ?", itens[0]);
+    db.consultar("UPDATE itens SET cfop_novo = '1910' WHERE id = ?", itens[1]);
+
+    // Sem forma fixa: a nota diz que não tem.
+    let nt = (await (await req(`/api/notas/${nota}`)).json()) as any;
+    expect(nt.formaPagamento).toBeNull();
+
+    // Sempre à vista: 1102.002 → 001 e 1556.008 → 007; a bonificação não tem par e fica.
+    let r = await req(`/api/empresas/${empresaId}/forma-pagamento`, put({ forma: 'vista' }));
+    expect(r.status).toBe(200);
+    const corpo = (await r.json()) as any;
+    expect(corpo.trocados).toBe(2);
+    expect(corpo.naturezas.filter((n: any) => n.padrao).map((n: any) => `${n.cfop}.${n.complemento}`)).toEqual(['1102.001', '1556.007', '1910.001']);
+    nt = (await (await req(`/api/notas/${nota}`)).json()) as any;
+    expect(nt.formaPagamento).toBe('vista');
+    expect(db.consultar<any>("SELECT valor_antes, valor_depois FROM auditoria WHERE campo = 'forma_pagamento'"))
+      .toEqual([{ valor_antes: null, valor_depois: 'vista' }]);
+    // Os itens não ganharam escolha: seguem o padrão novo.
+    expect(db.consultar<any>('SELECT COUNT(*) AS n FROM itens WHERE complemento IS NOT NULL')).toEqual([{ n: 0 }]);
+
+    // A prazo na nota toda: cada item vai para o par; a bonificação conta como sem forma.
+    r = await req(`/api/notas/${nota}/aplicar-complemento`, { method: 'POST', body: JSON.stringify({ alvo: 'prazo' }) });
+    expect(r.status).toBe(200);
+    let ap = (await r.json()) as any;
+    expect(ap.semForma).toBe(1);
+    expect(ap.pulados).toEqual([]);
+    expect(ap.aplicados).toBe(itens.length - 1);
+    expect(db.consultar<any>('SELECT complemento FROM itens WHERE id = ?', itens[0])).toEqual([{ complemento: '008' }]);
+    expect(db.consultar<any>('SELECT complemento FROM itens WHERE id = ?', itens[1])).toEqual([{ complemento: null }]);
+
+    // Final 001 na nota toda: quem tem a 001 no seu CFOP recebe; de novo, nada muda.
+    r = await req(`/api/notas/${nota}/aplicar-complemento`, { method: 'POST', body: JSON.stringify({ alvo: '001' }) });
+    ap = (await r.json()) as any;
+    expect(ap.pulados).toEqual([]);
+    expect(db.consultar<any>('SELECT complemento FROM itens WHERE id = ?', itens[0])).toEqual([{ complemento: '001' }]);
+    expect(ap.iguais).toBe(1); // a bonificação já era 001 pelo padrão
+    r = await req(`/api/notas/${nota}/aplicar-complemento`, { method: 'POST', body: JSON.stringify({ alvo: '001' }) });
+    expect(((await r.json()) as any).aplicados).toBe(0);
+
+    // Extensão que o CFOP não tem: a linha fica e volta com o motivo.
+    r = await req(`/api/notas/${nota}/aplicar-complemento`, { method: 'POST', body: JSON.stringify({ alvo: '007', itens: [itens[1]] }) });
+    ap = (await r.json()) as any;
+    expect(ap.aplicados).toBe(0);
+    expect(ap.pulados.map((p: any) => p.motivo)).toEqual(['o CFOP 1910 não tem a extensão 007']);
+
+    // Sem forma fixa de novo: os padrões ficam como estão.
+    r = await req(`/api/empresas/${empresaId}/forma-pagamento`, put({ forma: null }));
+    expect(((await r.json()) as any).trocados).toBe(0);
+    expect(db.consultar<any>('SELECT forma_pagamento FROM empresas WHERE id = ?', empresaId)).toEqual([{ forma_pagamento: null }]);
+    expect((await req(`/api/empresas/${empresaId}/forma-pagamento`, put({ forma: 'talvez' }))).status).toBe(400);
+  });
+
+  it('01/12: sem a permissão do contábil não muda a forma nem a extensão da nota', async () => {
+    const empresaId = await repo.criarEmpresa({ cnpj: '11222333000181', razaoSocial: 'EMPRESA TESTE', uf: 'SC', perfil: 'revenda' });
+    await importarArquivos(repo, r2 as any, empresaId, [{ nome: 'a.xml', conteudo: outraNota(XML, '74') }]);
+    await db.prepare('INSERT INTO usuarios (id, tenant_id, email, nome, senha_hash, criado_em) VALUES (?,?,?,?,?,?)')
+      .bind('u-leitura2', 'alfa', 'leitura2@alfacontabil.net', 'Leitura', await gerarHashSenha('uma frase de senha longa'), new Date().toISOString()).run();
+    await db.prepare('INSERT INTO usuario_papeis (usuario_id, papel_id) VALUES (?,?)').bind('u-leitura2', 'papel-leitura').run();
+    const req = como(await entrar('leitura2@alfacontabil.net'));
+    const nota = (db.consultar('SELECT id FROM notas')[0] as any).id;
+    expect((await req(`/api/empresas/${empresaId}/forma-pagamento`, put({ forma: 'vista' }))).status).toBe(403);
+    expect((await req(`/api/notas/${nota}/aplicar-complemento`, { method: 'POST', body: JSON.stringify({ alvo: '001' }) })).status).toBe(403);
+  });
 });
 
 describe('16/11: teste do certificado no ADN da NFS-e pelo intermediário', () => {

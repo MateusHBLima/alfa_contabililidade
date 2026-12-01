@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { Repo, ForaDoEscopo, ComplementoInvalido, type ContextoRequisicao, type ConflitoCfop } from './db/repo';
+import { formaDaNatureza, parDaForma, padroesParaForma } from './questor/forma-pagamento';
 import { Auditoria } from './db/auditoria';
 import {
   SemPermissao, exigir, exigirAlguma, resolverPermissoes, permissoesQuePodeConceder, podeVerEmpresa,
@@ -3308,8 +3309,10 @@ app.get('/api/notas/:id', async (c) => {
 
   // 16/11: os complementos de natureza da empresa, só para quem cuida do contábil.
   const naturezas = c.get('sessao').permissoes.has('notas.complemento') ? await repo.naturezasDaEmpresa(r.nota.empresa_id) : [];
+  // 01/12: à vista ou a prazo da empresa, para aparecer na tela de quem cuida da extensão.
+  const formaPagamento = naturezas.length ? ((await repo.obterEmpresa(r.nota.empresa_id))?.forma_pagamento ?? null) : null;
 
-  return c.json({ nota: r.nota, itens, resumo, totaisCfop, naturezas });
+  return c.json({ nota: r.nota, itens, resumo, totaisCfop, naturezas, formaPagamento });
 });
 
 /**
@@ -3344,6 +3347,81 @@ app.put('/api/itens/:id/complemento', async (c) => {
   const { complemento } = z.object({ complemento: z.string().regex(/^(\d{3})?$/) }).parse(await c.req.json());
   await c.get('repo').definirComplemento(c.req.param('id'), complemento);
   return c.json({ ok: true });
+});
+
+/**
+ * À vista ou a prazo da empresa (01/12, Taís: "que ficasse aparecendo na tela que essa
+ * empresa é sempre à vista e que aí ele já me sugira à vista"). Muda o padrão de cada
+ * CFOP para a extensão da forma escolhida (1102.002 → 1102.001). O que já foi escolhido
+ * nos itens fica como está. Vazio = sem forma fixa, os padrões ficam como estão.
+ */
+app.put('/api/empresas/:id/forma-pagamento', async (c) => {
+  exigir(c.get('sessao'), 'notas.complemento');
+  const { forma } = z.object({ forma: z.enum(['vista', 'prazo']).nullable() }).parse(await c.req.json());
+  const repo = c.get('repo');
+  const id = c.req.param('id');
+  if (!(await repo.obterEmpresa(id))) return c.json({ erro: 'empresa não encontrada' }, 404);
+  await repo.definirFormaPagamento(id, forma);
+  let trocados = 0;
+  if (forma) {
+    const nova = padroesParaForma(await repo.naturezasDaEmpresa(id), forma);
+    trocados = nova.trocados;
+    if (trocados) await repo.substituirNaturezas(id, nova.lista);
+  }
+  return c.json({ ok: true, forma, trocados, naturezas: await repo.naturezasDaEmpresa(id) });
+});
+
+/**
+ * Extensão na nota toda (01/12, Mateus: "sabe o cfop que dá pra colocar pra todos? quero
+ * o mesmo tipo de seleção para isso"). `alvo` é uma extensão (001: todo item cujo CFOP
+ * tem a 001 nesta empresa) ou a forma (`vista`/`prazo`: cada item vai para o par da sua
+ * extensão, 1556.008 → 1556.007). Item sem a extensão ou sem par fica como estava e volta
+ * na resposta, com o motivo.
+ */
+app.post('/api/notas/:id/aplicar-complemento', async (c) => {
+  exigir(c.get('sessao'), 'notas.complemento');
+  const { alvo, itens } = z.object({
+    alvo: z.union([z.enum(['vista', 'prazo']), z.string().regex(/^\d{3}$/)]),
+    itens: z.array(z.string()).max(2000).optional(),
+  }).parse(await c.req.json());
+  const repo = c.get('repo');
+  const r = await repo.obterNotaComItens(c.req.param('id'));
+  if (!r) return c.json({ erro: 'nota não encontrada' }, 404);
+  if (r.nota.cancelada_em || Number(r.nota.estorno) === 1) {
+    return c.json({ erro: 'nota cancelada ou de estorno: a extensão não muda' }, 400);
+  }
+  const lista = await repo.naturezasDaEmpresa(r.nota.empresa_id);
+  const quais = itens ? new Set(itens) : null;
+  const nomeForma = alvo === 'vista' ? 'à vista' : 'a prazo';
+  let aplicados = 0;
+  let iguais = 0;
+  let semForma = 0;
+  const pulados: { id: string; nItem: number; produto: string; cfop: string; motivo: string }[] = [];
+  for (const i of r.itens as any[]) {
+    if (quais && !quais.has(i.id)) continue;
+    const cfop = String(i.cfop_novo ?? '').trim();
+    const produto = String(i.x_prod_novo || i.x_prod_original || '');
+    const pular = (motivo: string) => pulados.push({ id: i.id, nItem: Number(i.n_item), produto, cfop, motivo });
+    const ops = lista.filter((o) => o.cfop === cfop);
+    if (!cfop) { pular('sem CFOP'); continue; }
+    if (!ops.length) { pular(`esta empresa não tem extensão para o CFOP ${cfop}`); continue; }
+    // O que a linha vale hoje: o escolhido nela ou, sem escolha, o padrão da empresa.
+    const atual: string = ops.some((o) => o.complemento === i.complemento) ? i.complemento : (ops.find((o) => o.padrao)?.complemento ?? '');
+    let novo: string | null;
+    if (alvo === 'vista' || alvo === 'prazo') {
+      if (!atual) { pular('sem extensão para comparar'); continue; }
+      if (!formaDaNatureza(ops.find((o) => o.complemento === atual)?.descricao)) { semForma++; continue; }
+      novo = parDaForma(lista, cfop, atual, alvo);
+      if (!novo) { pular(`${cfop}.${atual} não tem par ${nomeForma}`); continue; }
+    } else {
+      novo = ops.some((o) => o.complemento === alvo) ? alvo : null;
+      if (!novo) { pular(`o CFOP ${cfop} não tem a extensão ${alvo}`); continue; }
+    }
+    if (novo === atual) { iguais++; continue; }
+    await repo.definirComplemento(i.id, novo);
+    aplicados++;
+  }
+  return c.json({ ok: true, aplicados, iguais, semForma, pulados });
 });
 
 /**

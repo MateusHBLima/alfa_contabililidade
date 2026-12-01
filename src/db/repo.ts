@@ -1123,6 +1123,24 @@ export class Repo {
     ]);
   }
 
+  /** À vista ou a prazo da empresa (01/12). Null = sem forma fixa. Fica na trilha. */
+  async definirFormaPagamento(empresaId: string, forma: 'vista' | 'prazo' | null): Promise<void> {
+    const atual = await this.obterEmpresa(empresaId);
+    if (!atual) throw new ForaDoEscopo('Empresa não encontrada');
+    const antes = atual.forma_pagamento ?? null;
+    if (antes === forma) return;
+    await this.db
+      .prepare('UPDATE empresas SET forma_pagamento = ? WHERE tenant_id = ? AND id = ?')
+      .bind(forma, this.tenant, empresaId)
+      .run();
+    await this.aud.registrarLote([
+      this.evento({
+        acao: 'alterar', entidade: 'empresa', entidadeId: empresaId,
+        campo: 'forma_pagamento', valorAntes: antes, valorDepois: forma, origem: 'manual',
+      }),
+    ]);
+  }
+
   /**
    * Marca itens como conferidos sem mexer em valor nenhum. E o "eu olhei e concordo",
    * que precisa existir como acao propria: o caminho mais frequente da contadora e
