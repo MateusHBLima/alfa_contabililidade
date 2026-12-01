@@ -412,6 +412,19 @@
                     title="Marca como conferido tudo o que está aparecendo na lista">
               ✓ Conferir os que estão na tela
             </button>
+            <span id="grupo-extensao" class="grupo-extensao hidden">
+              <span class="sep"></span>
+              <select id="bulk-compl" style="font-size:12px;width:190px"
+                      title="Extensão para todos os itens que estão na tela (como o CFOP)"></select>
+              <button class="btn sm" id="btn-bulk-compl">Aplicar extensão na nota toda</button>
+              <label class="tiny" title="Decide a extensão sugerida em todas as notas desta empresa">Empresa:
+                <select id="forma-empresa" style="font-size:12px">
+                  <option value="">à vista e a prazo</option>
+                  <option value="vista">sempre à vista</option>
+                  <option value="prazo">sempre a prazo</option>
+                </select>
+              </label>
+            </span>
             <span id="aviso-salvo" class="aviso-salvo hidden" role="status" aria-live="polite"></span>
           </div>
           <div class="body tight">

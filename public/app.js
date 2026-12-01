@@ -2084,6 +2084,7 @@ function renderItens() {
   const corpo = $('#tbl-itens tbody');
   $('#vazio-itens').classList.toggle('hidden', !!n);
   renderTotaisCfop(n);
+  atualizarBarraExtensao(n);
   if (!n) { corpo.innerHTML = ''; $('#faixa-resumo').innerHTML = ''; return; }
 
   $('#titulo-nota').textContent = `Nota ${n.nota.numero} — ${n.nota.emit_nome ?? n.nota.emit_cnpj}`;
@@ -3116,6 +3117,99 @@ async function aplicarEmLote(escopo) {
     await recarregarNota().catch(() => {});
   }
 }
+
+// ------------------------------------------------------------------ extensão na nota toda
+
+/**
+ * 01/12. Mateus: "sabe o cfop que dá pra colocar pra todos? quero o mesmo tipo de
+ * seleção para isso". Taís: "quando eu colocar o final 001 no primeiro, ele já coloque
+ * 001 pra todos os outros produtos daquela nota" e "que eu escolhesse que essa empresa
+ * é sempre à vista e que aí ele já me sugira à vista".
+ *
+ * "À vista" e "a prazo" levam cada item para o par da sua extensão (1102.002 → 1102.001,
+ * 1556.008 → 1556.007); "final 001" põe a 001 em todo item cujo CFOP tem a 001.
+ */
+function atualizarBarraExtensao(n) {
+  const g = $('#grupo-extensao');
+  if (!g) return;
+  const mostra = !!n && comComplemento(n);
+  g.classList.toggle('hidden', !mostra);
+  if (!mostra) return;
+  const travada = !!n.nota.cancelada_em || Number(n.nota.estorno) === 1;
+  const fe = $('#forma-empresa');
+  fe.value = n.formaPagamento ?? '';
+  const sel = $('#bulk-compl');
+  const antes = sel.value;
+  const cfops = new Set((n.itens ?? []).map((i) => String(i.cfop_novo ?? '').trim()));
+  const finais = [...new Set(n.naturezas.filter((o) => cfops.has(o.cfop)).map((o) => o.complemento))].sort();
+  sel.innerHTML = '<option value="">aplicar extensão…</option>'
+    + '<option value="vista">à vista (cada CFOP no seu par)</option>'
+    + '<option value="prazo">a prazo (cada CFOP no seu par)</option>'
+    + finais.map((f) => `<option value="${esc(f)}">final ${esc(f)}</option>`).join('');
+  if ([...sel.options].some((o) => o.value === antes)) sel.value = antes;
+  sel.disabled = travada;
+  $('#btn-bulk-compl').disabled = travada;
+}
+
+$('#btn-bulk-compl').addEventListener('click', async () => {
+  await esperarSalvamentos();
+  if (algumNaoSalvo()) return;
+  const n = estado.notaAberta;
+  if (!n) return;
+  const alvo = $('#bulk-compl').value;
+  if (!alvo) return alerta('Escolha a extensão na lista antes de aplicar.');
+  const itens = itensVisiveis().map((i) => i.id);
+  if (itens.length === 0) return alerta('Nenhum item na tela para aplicar.');
+  const nome = alvo === 'vista' ? 'à vista' : alvo === 'prazo' ? 'a prazo' : `final ${alvo}`;
+  mostrarEspera(`Aplicando ${nome} em ${itens.length} item(ns)…`);
+  try {
+    const r = await api(`/api/notas/${n.nota.id}/aplicar-complemento`, {
+      method: 'POST', body: JSON.stringify({ alvo, itens }),
+    });
+    avisarSalvo(r.aplicados ? `${nome} aplicado em ${r.aplicados} item(ns)` : `todos já estavam ${nome}`);
+    if (r.pulados.length) {
+      alerta(`${r.pulados.length} item(ns) ficaram como estavam: `
+        + r.pulados.slice(0, 6).map((p) => `${p.produto.slice(0, 40)} (${p.motivo})`).join('; ')
+        + (r.pulados.length > 6 ? `; e mais ${r.pulados.length - 6}.` : '.'));
+    }
+  } catch (e) {
+    alerta('Não apliquei a extensão: ' + e.message);
+  } finally {
+    esconderEspera();
+    await recarregarNota().catch(() => {});
+  }
+});
+
+$('#forma-empresa').addEventListener('change', async (ev) => {
+  const n = estado.notaAberta;
+  if (!n) return;
+  const forma = ev.target.value || null;
+  const ok = await confirmar({
+    titulo: 'À vista ou a prazo desta empresa',
+    ok: 'Salvar',
+    corpo: `
+      <p class="dialogo-texto">${forma
+        ? `Esta empresa passa a ser <b>sempre ${forma === 'vista' ? 'à vista' : 'a prazo'}</b>: em todas as notas dela a extensão sugerida vem ${forma === 'vista' ? 'à vista' : 'a prazo'}.`
+        : 'Esta empresa deixa de ter forma fixa. As extensões sugeridas ficam como estão.'}</p>
+      <ul class="dialogo-lista">
+        <li>O que já foi escolhido em cada item não muda</li>
+        <li>CFOP sem à vista e a prazo (bonificação, outras entradas) fica como está</li>
+      </ul>`,
+  });
+  if (!ok) { ev.target.value = n.formaPagamento ?? ''; return; }
+  mostrarEspera('Salvando…');
+  try {
+    const r = await api(`/api/empresas/${n.nota.empresa_id}/forma-pagamento`, {
+      method: 'PUT', body: JSON.stringify({ forma }),
+    });
+    avisarSalvo(forma ? `empresa sempre ${forma === 'vista' ? 'à vista' : 'a prazo'}${r.trocados ? ` · ${r.trocados} CFOP(s) trocados` : ''}` : 'empresa sem forma fixa');
+  } catch (e) {
+    alerta('Não salvei: ' + e.message);
+  } finally {
+    esconderEspera();
+    await recarregarNota().catch(() => {});
+  }
+});
 
 // ------------------------------------------------------------------ procurar
 
