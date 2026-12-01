@@ -106,7 +106,9 @@ describe('natureza do item', () => {
     expect(naturezaDoItem('1556', '006', lista)).toBe('1556006');
     expect(naturezaDoItem('1556', '', lista)).toBe('1556008');
     expect(naturezaDoItem('1556', '002', lista)).toBe('1556008'); // 002 é de outro CFOP
-    expect(naturezaDoItem('1403', null, lista)).toBeNull();
+    expect(naturezaDoItem('1403', null, lista)).toBe('1403'); // sem extensão no Questor: só o CFOP
+    expect(naturezaDoItem('1917', null, [])).toBeNull(); // empresa sem lista nenhuma
+    expect(naturezaDoItem('1556', null, [{ cfop: '1556', complemento: '006', padrao: false }])).toBeNull(); // tem extensão, sem padrão
   });
 });
 

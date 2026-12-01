@@ -3404,7 +3404,8 @@ app.post('/api/notas/:id/aplicar-complemento', async (c) => {
     const pular = (motivo: string) => pulados.push({ id: i.id, nItem: Number(i.n_item), produto, cfop, motivo });
     const ops = lista.filter((o) => o.cfop === cfop);
     if (!cfop) { pular('sem CFOP'); continue; }
-    if (!ops.length) { pular(`esta empresa não tem extensão para o CFOP ${cfop}`); continue; }
+    // CFOP sem extensão no Questor (1917) vai só com o CFOP: não há o que aplicar.
+    if (!ops.length) { semForma++; continue; }
     // O que a linha vale hoje: o escolhido nela ou, sem escolha, o padrão da empresa.
     const atual: string = ops.some((o) => o.complemento === i.complemento) ? i.complemento : (ops.find((o) => o.padrao)?.complemento ?? '');
     let novo: string | null;
