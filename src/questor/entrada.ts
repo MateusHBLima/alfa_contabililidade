@@ -13,6 +13,9 @@ type Natureza = { cfop: string; complemento: string; padrao: boolean };
 
 export function naturezaDoItem(cfop: string, escolhido: string | null | undefined, lista: Natureza[]): string | null {
   const doCfop = lista.filter((n) => n.cfop === cfop);
+  // 01/12 (Taís, 1917 na Scheffer): CFOP que não tem extensão no Questor (a natureza é só
+  // 1.917) vai só com o CFOP, como ia pelo XML. Empresa sem lista nenhuma continua parando.
+  if (!doCfop.length) return lista.length ? cfop : null;
   const valido = doCfop.find((n) => n.complemento === String(escolhido ?? '').trim());
   const usado = valido ?? doCfop.find((n) => n.padrao);
   return usado ? `${cfop}${usado.complemento}` : null;
@@ -36,7 +39,9 @@ export function notaParaEntrada(
   if (semNatureza.length) {
     return {
       ok: false,
-      erro: `esta empresa não tem complemento padrão para o CFOP ${semNatureza.join(', ')}: carregue a lista de complementos dela antes de mandar ao Questor`,
+      erro: naturezas.length
+        ? `falta escolher a extensão do CFOP ${semNatureza.join(', ')} (ele não tem extensão padrão nesta empresa)`
+        : `esta empresa não tem a lista de extensões (CFOP ${semNatureza.join(', ')}): carregue a lista dela antes de mandar ao Questor`,
     };
   }
 

@@ -2328,7 +2328,11 @@ function celulaComplemento(i, n = estado.notaAberta, atributo = 'data-compl') {
   const cfop = String(i.cfop_novo ?? '').trim();
   const ops = (n?.naturezas ?? []).filter((o) => o.cfop === cfop);
   if (!ops.length) {
-    return `<td class="tiny" title="${cfop ? `Esta empresa não tem complemento cadastrado para o CFOP ${esc(cfop)}` : 'Preencha o CFOP primeiro'}">—</td>`;
+    // 01/12 (Taís, 1917): CFOP sem extensão no Questor vai só com o CFOP, como ia pelo XML.
+    if (/^[123]\d{3}$/.test(cfop)) {
+      return `<td class="tiny" title="Este CFOP não tem extensão no Questor: vai como ${esc(cfop.slice(0, 1) + '.' + cfop.slice(1))}, sem extensão">${esc(cfop.slice(0, 1) + '.' + cfop.slice(1))}</td>`;
+    }
+    return `<td class="tiny" title="${cfop ? 'CFOP de saída: troque para o de entrada' : 'Preencha o CFOP primeiro'}">—</td>`;
   }
   const padrao = ops.find((o) => o.padrao);
   // Complemento de outro CFOP (o CFOP mudou depois) não vale: a linha mostra o padrão.
