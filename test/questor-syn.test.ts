@@ -358,6 +358,29 @@ describe('rotas do Questor SYN', () => {
     expect(db.consultar(`SELECT dado_id FROM questor_envios WHERE id = '${envio.id}'`)).toEqual([{ dado_id: '1448013' }]);
   });
 
+  it('02/12: empresa nova já nasce com a lista de extensões das outras', async () => {
+    // Sem nenhuma empresa com lista, a nova nasce sem (nada para copiar).
+    let r = await req('/api/empresas', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cnpj: '57.873.413/0001-06', razaoSocial: 'Primeira Ltda', perfil: 'revenda' }) });
+    expect(((await r.json()) as any).naturezas).toBe(0);
+
+    await repo.substituirNaturezas(empresaId, [
+      { cfop: '1102', complemento: '001', descricao: 'Compra para comerc - a vista' },
+      { cfop: '1102', complemento: '002', descricao: 'Compra para comerc - a prazo', padrao: true },
+      { cfop: '1556', complemento: '008', descricao: 'DESP. ADM. a Prazo', padrao: true },
+      { cfop: '1556', complemento: '010', descricao: 'Limpeza e Conservação a Prazo' },
+    ]);
+    r = await req('/api/empresas', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cnpj: '09.611.919/0001-96', razaoSocial: 'Empresa Nova Ltda', perfil: 'revenda' }) });
+    expect(r.status).toBe(201);
+    const nova = (await r.json()) as any;
+    expect(nova.naturezas).toBe(4);
+    const lista = await repo.naturezasDaEmpresa(nova.id);
+    expect(lista.map((n) => `${n.cfop}.${n.complemento}${n.padrao ? '*' : ''}`)).toEqual(['1102.001', '1102.002*', '1556.008*', '1556.010']);
+    expect(lista.find((n) => n.complemento === '010')?.descricao).toBe('Limpeza e Conservação a Prazo');
+    // A cópia fica na trilha da empresa nova, como qualquer carga de lista.
+    expect(db.consultar(`SELECT valor_depois FROM auditoria WHERE entidade = 'empresa' AND entidade_id = '${nova.id}' AND campo = 'naturezas'`))
+      .toEqual([{ valor_depois: '1102.001 1102.002* 1556.008* 1556.010' }]);
+  });
+
   it('leitura dos dados do escritório e pedido de acesso automático ao cadastrar empresa', async () => {
     extra = CONFIG;
     const chamadas: { url: string; body: any }[] = [];
