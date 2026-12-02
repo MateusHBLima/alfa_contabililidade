@@ -1088,6 +1088,31 @@ export class Repo {
   }
 
   /**
+   * Empresa nova já nasce com a lista de extensões (02/12, Taís: na Chopp N1, recém-cadastrada,
+   * "não está abrindo a tela pra eu escolher a extensão"). A lista é a mesma para todas as
+   * empresas (Deysi, 30/11): copia a da empresa que tem a lista mais completa. Sem nenhuma
+   * empresa com lista, não faz nada. Devolve quantas naturezas entraram.
+   */
+  async copiarNaturezasModelo(empresaId: string): Promise<number> {
+    this.exigirEmpresa(empresaId);
+    const modelo = await this.db
+      .prepare(
+        `SELECT empresa_id, COUNT(*) AS n, MAX(criado_em) AS em FROM naturezas_empresa
+          WHERE tenant_id = ? AND empresa_id <> ? GROUP BY empresa_id ORDER BY n DESC, em DESC LIMIT 1`,
+      )
+      .bind(this.tenant, empresaId)
+      .first<{ empresa_id: string; n: number }>();
+    if (!modelo) return 0;
+    const { results } = await this.db
+      .prepare('SELECT cfop, complemento, descricao, padrao FROM naturezas_empresa WHERE tenant_id = ? AND empresa_id = ?')
+      .bind(this.tenant, modelo.empresa_id)
+      .all<any>();
+    return this.substituirNaturezas(empresaId, results.map((r) => ({
+      cfop: r.cfop, complemento: r.complemento, descricao: r.descricao ?? null, padrao: r.padrao === 1,
+    })));
+  }
+
+  /**
    * O complemento de um item (16/11). Não é conferência fiscal: não marca a linha como
    * conferida nem ensina regra de CFOP. Vazio volta para o padrão da empresa.
    */

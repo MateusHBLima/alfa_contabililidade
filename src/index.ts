@@ -1941,6 +1941,15 @@ app.post('/api/empresas', async (c) => {
     }
   }
 
+  // 02/12 (Taís, Chopp N1): empresa nova já nasce com a lista de extensões das outras.
+  // Se falhar, o cadastro vale assim mesmo.
+  let naturezas = 0;
+  try {
+    naturezas = await c.get('repo').copiarNaturezasModelo(id);
+  } catch (e) {
+    console.error(`lista de extensões não copiada no cadastro de ${id}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
   // 30/11 (Mateus): empresa nova já pede o acesso ao Questor pelo SYN, todos os grupos, em
   // segundo plano para não atrasar o cadastro. Só se o SYN estiver configurado. Se o
   // Questor recusar, o cadastro vale assim mesmo e o resumo fica na trilha.
@@ -1970,7 +1979,7 @@ app.post('/api/empresas', async (c) => {
     if (!emSegundoPlano) await tarefa;
     questorAcesso = true;
   }
-  return c.json({ id, buscaAutomaticaDesde, questorAcesso }, 201);
+  return c.json({ id, buscaAutomaticaDesde, questorAcesso, naturezas }, 201);
 });
 
 app.patch('/api/empresas/:id', async (c) => {
