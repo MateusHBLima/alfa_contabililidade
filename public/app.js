@@ -3408,8 +3408,12 @@ $('#btn-cancelada')?.addEventListener('click', async () => {
 
 const xc = { competencia: '', filtro: 'todas', notas: [], notaId: null, envios: {}, enviando: false };
 
+// 02/12 (Taís: "tem como aparecer ali que a nota tá cancelada?"): nota cancelada ou de
+// estorno não vai ao XML corrigido nem ao Questor, e a lista diz isso em vez de "pronta".
 const situacaoXc = (n) =>
-  n.itens_sem_cfop > 0 ? { k: 'bloqueada', txt: `▲ ${n.itens_sem_cfop} item(ns) sem CFOP`, cls: 'selo-bloqueado', ic: '▲' }
+  n.cancelada_em ? { k: 'cancelada', txt: 'nota cancelada — não vai ao Questor', cls: 'selo-bloqueado', ic: '⊘' }
+  : Number(n.estorno) === 1 ? { k: 'cancelada', txt: 'estorno — lançar nas saídas, não vai ao Questor', cls: 'selo-bloqueado', ic: '↩' }
+  : n.itens_sem_cfop > 0 ? { k: 'bloqueada', txt: `▲ ${n.itens_sem_cfop} item(ns) sem CFOP`, cls: 'selo-bloqueado', ic: '▲' }
   : n.itens_revisados >= n.total_itens && n.total_itens > 0 ? { k: 'pronta', txt: 'pronta para exportar', cls: 'selo-conferido', ic: '✓' }
   : { k: 'pendente', txt: `${n.itens_revisados} de ${n.total_itens} itens conferidos`, cls: 'selo-conferir', ic: '●' };
 
@@ -3471,7 +3475,7 @@ function renderListaXc() {
   btnQ.classList.toggle('hidden', !pode('questor.enviar'));
   btnQ.disabled = xc.enviando || paraOQuestor().length === 0;
 
-  const lista = com.filter((x) => xc.filtro === 'todas' || (xc.filtro === 'prontas' ? x.s.k === 'pronta' : x.s.k !== 'pronta'));
+  const lista = com.filter((x) => xc.filtro === 'todas' || (xc.filtro === 'prontas' ? x.s.k === 'pronta' : x.s.k === 'pendente' || x.s.k === 'bloqueada'));
   if (lista.length === 0) {
     corpo.innerHTML = `<tr><td colspan="6" class="vazio">${
       xc.filtro === 'prontas' ? 'Nenhuma nota com todos os itens conferidos ainda.' : 'Nenhuma nota pendente neste mês.'}
