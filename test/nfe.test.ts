@@ -60,6 +60,27 @@ describe('parser de NF-e', () => {
   });
 });
 
+describe('03/12: ICMS desonerado no valor contábil', () => {
+  // NF 5536 (Jean Carlos, Italiana Garden): item com CST 40 e vICMSDeson 5,33, e o vNF já
+  // sem o desonerado. O relatório somava 5,33 a mais que as notas.
+  const comDeson = (vNF: string) => XML
+    .replace('<ICMS60><orig>0</orig><CST>60</CST></ICMS60>',
+      '<ICMS40><orig>0</orig><CST>40</CST><vICMSDeson>5.33</vICMSDeson><motDesICMS>9</motDesICMS><indDeduzDeson>0</indDeduzDeson></ICMS40>')
+    .replace('<vNF>289.00</vNF>', `<vICMSDeson>5.33</vICMSDeson><vNF>${vNF}</vNF>`);
+
+  it('quando o vNF desconta, o item desconta e a soma fecha com a nota', () => {
+    const nota = parseNFe(comDeson('283.67'));
+    const soma = nota.itens.reduce((s, i) => s + i.fiscal!.valorContabil, 0);
+    expect(nota.itens[1]!.fiscal!.valorContabil).toBe(160.27);
+    expect(Math.round(soma * 100) / 100).toBe(283.67);
+  });
+
+  it('quando o vNF não desconta, o desonerado é só informação e nada muda', () => {
+    const nota = parseNFe(comDeson('289.00'));
+    expect(nota.itens[1]!.fiscal!.valorContabil).toBe(165.6);
+  });
+});
+
 describe('geração do XML corrigido', () => {
   it('troca CFOP e descrição só dos itens indicados', () => {
     const r = gerarXmlCorrigido(XML, [

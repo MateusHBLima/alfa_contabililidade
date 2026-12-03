@@ -1259,6 +1259,22 @@ export class Repo {
     return comandos.length;
   }
 
+  /** Todas as extensões lembradas da empresa, por fornecedor (relatório por natureza, 03/12). */
+  async extensoesDaEmpresa(empresaId: string): Promise<Map<string, Map<string, string>>> {
+    this.exigirEmpresa(empresaId);
+    const { results } = await this.db
+      .prepare('SELECT emit_cnpj, c_prod, cfop, complemento FROM extensoes_produto WHERE tenant_id = ? AND empresa_id = ?')
+      .bind(this.tenant, empresaId)
+      .all<any>();
+    const porFornecedor = new Map<string, Map<string, string>>();
+    for (const r of results) {
+      const m = porFornecedor.get(r.emit_cnpj) ?? new Map<string, string>();
+      m.set(chaveExtensao(r.c_prod, r.cfop), String(r.complemento));
+      porFornecedor.set(r.emit_cnpj, m);
+    }
+    return porFornecedor;
+  }
+
   /** As extensões lembradas dos produtos deste fornecedor na empresa: `COD|CFOP` → extensão. */
   async extensoesAprendidas(empresaId: string, emitCnpj: string | null | undefined): Promise<Map<string, string>> {
     this.exigirEmpresa(empresaId);
@@ -3102,7 +3118,7 @@ export class Repo {
                 COALESCE(i.v_desc, 0) AS v_desc, COALESCE(i.v_frete, 0) AS v_frete, COALESCE(i.v_seg, 0) AS v_seg,
                 COALESCE(i.v_outro, 0) AS v_outro, COALESCE(i.v_bc_icms, 0) AS v_bc, COALESCE(i.v_icms, 0) AS v_icms,
                 COALESCE(i.v_st, 0) + COALESCE(i.v_fcp_st, 0) AS v_st, COALESCE(i.v_ipi, 0) AS v_ipi,
-                COALESCE(i.valor_contabil, i.valor_total) AS valor_contabil
+                COALESCE(i.valor_contabil, i.valor_total) AS valor_contabil, i.complemento
            FROM itens i JOIN notas n ON n.id = i.nota_id
           WHERE n.tenant_id = ? AND n.empresa_id = ? AND n.cancelada_em IS NULL AND n.estorno = 0 ${r.sql} ${filtro}
           ORDER BY n.dh_emi, n.numero, i.n_item

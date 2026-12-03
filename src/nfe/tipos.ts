@@ -38,6 +38,8 @@ export type ValoresFiscais = {
    * A soma dos itens fecha com o vNF da nota nos casos de compra comum.
    */
   valorContabil: number;
+  /** ICMS desonerado do item; sai do valor contábil quando a nota desconta (03/12). */
+  vICMSDeson?: number;
 };
 
 export type NotaFiscal = {

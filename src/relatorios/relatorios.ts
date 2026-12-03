@@ -473,6 +473,20 @@ export function csvCfop(r: { linhas: LinhaCfop[]; totais: TotaisCfop }): string 
   );
 }
 
+/** Por natureza (03/12): as mesmas colunas, com a natureza do Questor no lugar do CFOP. */
+export function csvNaturezas(r: { linhas: LinhaCfop[]; totais: TotaisCfop }): string {
+  return csv(
+    ['Natureza (Questor)', 'Descrição', 'Notas', 'Itens', 'Itens conferidos', 'Valor contábil', 'Base de cálculo ICMS',
+      'ICMS', 'Outras', 'ICMS ST', 'IPI', 'Valor dos produtos'],
+    [
+      ...r.linhas.map((l) => [l.cfop, l.natureza, l.notas, l.itens, l.conferidos, num(l.valorContabil), num(l.baseIcms),
+        num(l.icms), num(l.outras ?? 0), num(l.st), num(l.ipi), num(l.valor)]),
+      ['TOTAL', '', r.totais.notas, r.totais.itens, r.totais.conferidos, num(r.totais.valorContabil), num(r.totais.baseIcms),
+        num(r.totais.icms), num(r.totais.outras ?? 0), num(r.totais.st), num(r.totais.ipi), num(r.totais.valor)],
+    ],
+  );
+}
+
 /** Um item por linha, com a nota: e o "analitico" para filtrar e bater no Excel. */
 export function csvAnalitico(linhas: any[]): string {
   const data = (d: string | null) => (d ? String(d).slice(0, 10).split('-').reverse().join('/') : '');

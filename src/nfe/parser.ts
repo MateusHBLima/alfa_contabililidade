@@ -154,7 +154,24 @@ export function valoresFiscaisDoItem(prod: No, imposto: No | undefined): Valores
   return {
     ...v,
     valorContabil: centavos(vProd - v.vDesc + v.vFrete + v.vSeg + v.vOutro + v.vST + v.vFCPST + v.vIPI),
+    vICMSDeson: doGrupo(icms, 'vICMSDeson'),
   };
+}
+
+/**
+ * ICMS desonerado (03/12, Taís: "não sai 83.172, sai 83.178"). Quando o fornecedor tira
+ * o desonerado do total da nota (vNF = produtos - desonerado), o item também tem que
+ * tirar, senão a soma por CFOP fica maior que as notas. Só desconta quando é isso que
+ * fecha com o vNF: há nota que traz o desonerado só como informação, sem descontar.
+ */
+export function descontarDesonerado<T extends { fiscal?: ValoresFiscais }>(itens: T[], vNF: number | null): T[] {
+  const deson = centavos(itens.reduce((s, i) => s + (i.fiscal?.vICMSDeson ?? 0), 0));
+  if (!deson || vNF === null) return itens;
+  const soma = centavos(itens.reduce((s, i) => s + (i.fiscal?.valorContabil ?? 0), 0));
+  if (Math.abs(soma - vNF) < 0.01 || Math.abs(soma - deson - vNF) >= 0.01) return itens;
+  return itens.map((i) => (i.fiscal?.vICMSDeson
+    ? { ...i, fiscal: { ...i.fiscal, valorContabil: centavos(i.fiscal.valorContabil - i.fiscal.vICMSDeson) } }
+    : i));
 }
 
 export function parseNFe(xml: string): NotaFiscal {
@@ -204,7 +221,7 @@ export function parseNFe(xml: string): NotaFiscal {
   const dets = comoArray<No>(infNFe['det']);
   if (dets.length === 0) throw new ErroParserNFe('Nota sem itens (det).');
 
-  const itens: ItemNFe[] = dets.map((det, i) => {
+  const lidos: ItemNFe[] = dets.map((det, i) => {
     const prod = det['prod'] ?? {};
     const nItem = Number(texto(det['@nItem']) ?? String(i + 1));
     const cfop = texto(prod['CFOP']);
@@ -233,6 +250,7 @@ export function parseNFe(xml: string): NotaFiscal {
       fiscal: valoresFiscaisDoItem(prod, det['imposto']),
     };
   });
+  const itens = descontarDesonerado(lidos, numero(total['vNF']));
 
   return {
     chave,

@@ -444,6 +444,11 @@ describe('rotas do Questor SYN', () => {
     lista = (await (await req(`/api/empresas/${empresaId}/questor/envios?competencia=${comp}`)).json()) as any[];
     expect(lista).toHaveLength(1);
     expect(lista[0]).toMatchObject({ nota_id: notaId(), situacao: 'enviado', dado_id: '5' });
+    expect(lista[0].vezes).toBe(1);
+    // Mandou de novo (03/12): a tela mostra "2ª vez".
+    expect((await req(`/api/notas/${notaId()}/questor/enviar`, { method: 'POST' })).status).toBe(200);
+    lista = (await (await req(`/api/empresas/${empresaId}/questor/envios?competencia=${comp}`)).json()) as any[];
+    expect(lista.map((e) => e.vezes)).toEqual([2]);
     expect((await req(`/api/empresas/${empresaId}/questor/envios?competencia=2026-13x`)).status).toBe(400);
     expect(await (await req(`/api/empresas/${empresaId}/questor/envios?competencia=1999-01`)).json()).toEqual([]);
   });
@@ -502,6 +507,60 @@ describe('rotas do Questor SYN', () => {
     expect((await extDoArquivo(b!))[0]).toBe('1102002');
     db.consultar(`UPDATE itens SET cfop_novo = '1556' WHERE id = '${item(b!, 1)}'`);
     expect((await extDoArquivo(b!))[0]).toBe('1556009');
+  });
+
+  it('03/12: nota com ICMS desonerado já importada é relida (0042) e vai ao Questor fechando com o vNF', async () => {
+    await req(`/api/empresas/${empresaId}/naturezas`, {
+      method: 'PUT', body: JSON.stringify({ naturezas: [
+        { cfop: '1556', complemento: '008', padrao: true }, { cfop: '1102', complemento: '002', padrao: true },
+        { cfop: '1403', complemento: '002', padrao: true },
+      ] }),
+    });
+    const CHAVE = '42260783646984003044550010005047671000722978';
+    const deson = XML.replaceAll(CHAVE, CHAVE.slice(0, 42) + '92').replace('<nNF>504767</nNF>', '<nNF>504792</nNF>')
+      .replace('<ICMS60><orig>0</orig><CST>60</CST></ICMS60>', '<ICMS40><orig>0</orig><CST>40</CST><vICMSDeson>5.33</vICMSDeson><indDeduzDeson>0</indDeduzDeson></ICMS40>')
+      .replace('<vNF>289.00</vNF>', '<vICMSDeson>5.33</vICMSDeson><vNF>283.67</vNF>');
+    await importarArquivos(repo, r2 as any, empresaId, [{ nome: 'd.xml', conteudo: deson }]);
+    db.consultar(`UPDATE itens SET cfop_novo = CASE WHEN n_item = 1 THEN '1556' WHEN n_item = 2 THEN '1102' ELSE '1403' END`);
+    const nota = (db.consultar(`SELECT id FROM notas WHERE numero = '504792'`) as any[])[0].id as string;
+    // Importada agora, já desconta.
+    expect(db.consultar(`SELECT valor_contabil FROM itens WHERE nota_id = '${nota}' AND n_item = 2`)).toEqual([{ valor_contabil: 160.27 }]);
+    // Como estava antes do conserto: 165,60 no item. A 0042 marca para reler só essa nota.
+    db.consultar(`UPDATE itens SET valor_contabil = 165.6 WHERE nota_id = '${nota}' AND n_item = 2`);
+    db.consultar(readFileSync(new URL('../migrations/0042_reler_desonerado.sql', import.meta.url), 'utf8').replace(/--.*$/gm, ''));
+    expect(db.consultar(`SELECT DISTINCT nota_id FROM itens WHERE valores_lidos = 0`)).toEqual([{ nota_id: nota }]);
+    // O arquivo do Questor relê antes de montar: a soma do D fecha com o vNF.
+    const d = registros(await (await req(`/api/notas/${nota}/questor/arquivo`)).text()).filter((l) => l[0] === 'D');
+    const somaD = d.reduce((s, l) => s + Number(l[3]!.replace('.', '').replace(',', '.')), 0);
+    expect(Math.round(somaD * 100) / 100).toBe(283.67);
+    expect(db.consultar(`SELECT COUNT(*) AS n FROM itens WHERE valores_lidos = 0`)).toEqual([{ n: 0 }]);
+  });
+
+  it('03/12: relatório por natureza (CFOP + extensão, como o Questor), com as notas de cada uma', async () => {
+    await req(`/api/empresas/${empresaId}/naturezas`, {
+      method: 'PUT', body: JSON.stringify({ naturezas: [
+        { cfop: '1556', complemento: '008', descricao: 'Uso e consumo a prazo', padrao: true }, { cfop: '1556', complemento: '006', descricao: 'Outra' },
+        { cfop: '1102', complemento: '002', descricao: 'Compra para comerc - a prazo', padrao: true },
+      ] }),
+    });
+    // O 1403 não tem extensão na lista desta empresa: vai como 1.403, igual ao arquivo do Questor.
+    const comp = (db.consultar(`SELECT competencia FROM notas WHERE id = '${notaId()}'`) as any[])[0].competencia;
+    let r = (await (await req(`/api/empresas/${empresaId}/relatorios/naturezas?competencia=${comp}`)).json()) as any;
+    expect(r.linhas.map((l: any) => [l.cfop, l.natureza, l.itens])).toEqual([
+      ['1.102.002', 'Compra para comerc - a prazo', 1], ['1.403', expect.any(String), 1], ['1.556.008', 'Uso e consumo a prazo', 1],
+    ]);
+    const cfop = (await (await req(`/api/empresas/${empresaId}/relatorios/cfop?competencia=${comp}`)).json()) as any;
+    expect(r.totais.valorContabil).toBe(cfop.totais.valorContabil);
+    expect(r.linhas[0].notasLista).toEqual([expect.objectContaining({ notaId: notaId(), valorContabil: r.linhas[0].valorContabil })]);
+
+    // Escolheu 006 no item: a natureza muda no relatório como muda no arquivo.
+    const item1 = (db.consultar(`SELECT id FROM itens WHERE n_item = 1`) as any[])[0].id;
+    await req(`/api/itens/${item1}/complemento`, { method: 'PUT', body: JSON.stringify({ complemento: '006' }) });
+    r = (await (await req(`/api/empresas/${empresaId}/relatorios/naturezas?competencia=${comp}`)).json()) as any;
+    expect(r.linhas.map((l: any) => l.cfop)).toEqual(['1.102.002', '1.403', '1.556.006']);
+    const csv = await (await req(`/api/empresas/${empresaId}/relatorios/naturezas?competencia=${comp}&formato=csv`)).text();
+    expect(csv).toContain('Natureza (Questor)');
+    expect(csv).toContain('1.556.006');
   });
 
   it('sem a permissão, nada das rotas do Questor', async () => {
