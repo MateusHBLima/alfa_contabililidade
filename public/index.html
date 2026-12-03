@@ -471,12 +471,12 @@
             <button class="btn sm primary" id="xc-baixar-zip"
               title="Um arquivo .zip com o XML corrigido de todas as notas 100% conferidas do mês">⇩ Baixar todas as conferidas (.zip)</button>
             <button class="btn sm hidden" id="xc-enviar-questor"
-              title="Manda ao Questor, com a natureza completa, as notas 100% conferidas do mês que ainda não foram. Depois a Alfa importa em Arquivos › Questor › Syn › Importar Dados Fiscais.">⇪ Enviar conferidas ao Questor</button>
+              title="Sem nota marcada: manda ao Questor as notas 100% conferidas do mês que ainda não foram. Com notas marcadas na caixinha: manda só essas, mesmo as que já foram (para mandar de novo depois de corrigir). Depois a Alfa importa em Arquivos › Questor › Syn › Importar Dados Fiscais.">⇪ Enviar conferidas ao Questor</button>
           </div>
           <div id="xc-resumo" class="placar sutil" style="margin:0 14px 8px"></div>
           <div class="body tight">
             <div class="scroll"><table id="tbl-xc">
-              <thead><tr><th>Emissão</th><th>Número</th><th>Fornecedor</th><th class="num">Itens</th><th>Situação</th><th></th></tr></thead>
+              <thead><tr><th class="col-marca"><input type="checkbox" id="xc-marcar-todas" class="hidden" title="Marcar todas as prontas para mandar ao Questor"></th><th>Emissão</th><th>Número</th><th>Fornecedor</th><th class="num">Itens</th><th>Situação</th><th></th></tr></thead>
               <tbody></tbody>
             </table></div>
           </div>

@@ -1,5 +1,7 @@
 import { Auditoria, type EventoAuditoria, type Origem } from './auditoria';
 import { chaveProduto } from '../relatorios/relatorios';
+import { codProduto, chaveExtensao } from '../questor/extensao-produto';
+import { notaDeJurosEMulta, cfopOutrasEntradas } from '../nfe/juros-multa';
 import type { Sessao } from '../auth/permissoes';
 import { podeVerEmpresa } from '../auth/permissoes';
 import type { Campo } from '../rules/campos';
@@ -810,17 +812,21 @@ export class Repo {
    * "Decidido" = conferido ou digitado. Ficam de fora: nota cancelada, estorno, linha
    * marcada "fica diferente de propósito" (`cfop_excecao`), produto sem código (a chave
    * juntaria produtos diferentes) e as próprias linhas do pedido.
+   *
+   * Nota de débito de juros e multa (03/12) também fica de fora, dos dois lados: o tomate
+   * dela vai 1949 por regra, sem dizer nada sobre o CFOP do tomate nas compras.
    */
   async outroCfopNasAnteriores(
     notaId: string,
     alvos: { id: string; nItem: number; produto: string; cProd: string | null; saida: string | null; cfop: string }[],
   ): Promise<ConflitoCfop[]> {
     const nota = await this.db
-      .prepare('SELECT empresa_id, emit_cnpj FROM notas WHERE tenant_id = ? AND id = ?')
+      .prepare('SELECT empresa_id, emit_cnpj, fin_nfe, tp_nf_debito FROM notas WHERE tenant_id = ? AND id = ?')
       .bind(this.tenant, notaId)
       .first<any>();
     if (!nota) throw new ForaDoEscopo('Nota não encontrada');
     this.exigirEmpresa(nota.empresa_id);
+    if (notaDeJurosEMulta({ finNFe: nota.fin_nfe, tpNFDebito: nota.tp_nf_debito })) return [];
 
     // Igual ao UPPER do SQLite, que só sobe as letras sem acento.
     const cod = (v: unknown) => String(v ?? '').trim().replace(/[a-z]/g, (c) => c.toUpperCase());
@@ -839,6 +845,7 @@ export class Repo {
                   n.id AS nota_id, n.numero, n.dh_emi, n.competencia
              FROM notas n JOIN itens i ON i.nota_id = n.id LEFT JOIN usuarios u ON u.id = i.revisado_por
             WHERE n.tenant_id = ? AND n.empresa_id = ? AND n.emit_cnpj = ? AND n.cancelada_em IS NULL AND n.estorno = 0
+              AND NOT (COALESCE(n.fin_nfe, '') = '6' AND COALESCE(n.tp_nf_debito, '') = '04')
               AND (i.revisado = 1 OR COALESCE(i.cfop_origem, '') LIKE 'manual%')
               AND i.cfop_excecao = 0 AND TRIM(COALESCE(i.cfop_novo, '')) <> ''
               AND UPPER(TRIM(COALESCE(i.c_prod, ''))) IN (${fatia.map(() => '?').join(',')})
@@ -1115,11 +1122,14 @@ export class Repo {
   /**
    * O complemento de um item (16/11). Não é conferência fiscal: não marca a linha como
    * conferida nem ensina regra de CFOP. Vazio volta para o padrão da empresa.
+   *
+   * `aprender` (03/12): a escolha fica lembrada para o produto (fornecedor + código) e o
+   * CFOP, e vale para os outros itens dele sem extensão escolhida. Vazio esquece.
    */
-  async definirComplemento(itemId: string, complemento: string): Promise<void> {
+  async definirComplemento(itemId: string, complemento: string, opcoes: { aprender?: boolean } = {}): Promise<void> {
     const atual = await this.db
       .prepare(
-        `SELECT i.id, i.cfop_novo, i.complemento, n.empresa_id FROM itens i
+        `SELECT i.id, i.cfop_novo, i.complemento, i.c_prod, i.x_prod_original, n.empresa_id, n.emit_cnpj FROM itens i
          JOIN notas n ON n.id = i.nota_id WHERE i.tenant_id = ? AND i.id = ?`,
       )
       .bind(this.tenant, itemId)
@@ -1127,14 +1137,15 @@ export class Repo {
     if (!atual) throw new ForaDoEscopo('Item não encontrado');
     this.exigirEmpresa(atual.empresa_id);
     const valor = complemento.trim();
+    const cfop = String(atual.cfop_novo ?? '').trim();
     if (valor) {
-      const cfop = String(atual.cfop_novo ?? '').trim();
       const existe = await this.db
         .prepare('SELECT 1 FROM naturezas_empresa WHERE tenant_id = ? AND empresa_id = ? AND cfop = ? AND complemento = ?')
         .bind(this.tenant, atual.empresa_id, cfop, valor)
         .first();
       if (!existe) throw new ComplementoInvalido(`O complemento ${valor} não está na lista desta empresa para o CFOP ${cfop || '(vazio)'}.`);
     }
+    if (opcoes.aprender) await this.lembrarExtensao(atual, cfop, valor);
     if (String(atual.complemento ?? '') === valor) return;
     await this.db
       .prepare('UPDATE itens SET complemento = ?, complemento_origem = ? WHERE tenant_id = ? AND id = ?')
@@ -1146,6 +1157,118 @@ export class Repo {
         campo: 'complemento', valorAntes: atual.complemento ?? null, valorDepois: valor || null, origem: 'manual',
       }),
     ]);
+  }
+
+  /** Guarda (ou esquece, com vazio) a extensão do produto para o CFOP. Fica na trilha. */
+  private async lembrarExtensao(item: any, cfop: string, valor: string): Promise<void> {
+    const cod = codProduto(item.c_prod);
+    const cnpj = String(item.emit_cnpj ?? '').trim();
+    if (!cod || !cnpj || !/^[123]\d{3}$/.test(cfop)) return;
+    const antes = await this.db
+      .prepare(
+        `SELECT complemento FROM extensoes_produto
+          WHERE tenant_id = ? AND empresa_id = ? AND emit_cnpj = ? AND c_prod = ? AND cfop = ?`,
+      )
+      .bind(this.tenant, item.empresa_id, cnpj, cod, cfop)
+      .first<any>();
+    if (String(antes?.complemento ?? '') === valor) return;
+    if (valor) {
+      await this.db
+        .prepare(
+          `INSERT INTO extensoes_produto
+             (tenant_id, empresa_id, emit_cnpj, c_prod, cfop, complemento, x_prod, definido_por, definido_em)
+           VALUES (?,?,?,?,?,?,?,?,?)
+           ON CONFLICT (tenant_id, empresa_id, emit_cnpj, c_prod, cfop) DO UPDATE SET
+             complemento = excluded.complemento, x_prod = excluded.x_prod,
+             definido_por = excluded.definido_por, definido_em = excluded.definido_em`,
+        )
+        .bind(this.tenant, item.empresa_id, cnpj, cod, cfop, valor, item.x_prod_original ?? null,
+          this.ctx.sessao.usuarioId, agora())
+        .run();
+    } else {
+      await this.db
+        .prepare('DELETE FROM extensoes_produto WHERE tenant_id = ? AND empresa_id = ? AND emit_cnpj = ? AND c_prod = ? AND cfop = ?')
+        .bind(this.tenant, item.empresa_id, cnpj, cod, cfop)
+        .run();
+    }
+    await this.aud.registrarLote([
+      this.evento({
+        acao: 'alterar', entidade: 'empresa', entidadeId: item.empresa_id,
+        campo: 'extensao_produto', valorAntes: antes?.complemento ? `${cfop}.${antes.complemento}` : null,
+        valorDepois: `${item.x_prod_original ?? cod} (${cnpj}): ${valor ? `${cfop}.${valor}` : 'volta ao padrão'}`, origem: 'manual',
+      }),
+    ]);
+  }
+
+  /**
+   * Finalidade de nota importada antes da 0040 (03/12, Taís: "tu conseguiria fazer desde
+   * 1º do 11?"). Grava finNFe e tpNFDebito lidos do XML original; se for nota de débito de
+   * juros e multa, os itens vão para x949 com a 050 (se a empresa tiver), como o importador
+   * faz hoje. Cada troca fica na trilha. Devolve quantos itens mudaram.
+   */
+  async acertarFinalidade(notaId: string, finNFe: string | null, tpNFDebito: string | null): Promise<number> {
+    const nota = await this.db
+      .prepare('SELECT id, empresa_id, cancelada_em, estorno FROM notas WHERE tenant_id = ? AND id = ?')
+      .bind(this.tenant, notaId)
+      .first<any>();
+    if (!nota) throw new ForaDoEscopo('Nota não encontrada');
+    this.exigirEmpresa(nota.empresa_id);
+    await this.db
+      .prepare('UPDATE notas SET fin_nfe = ?, tp_nf_debito = ? WHERE tenant_id = ? AND id = ?')
+      .bind(finNFe ?? '', tpNFDebito, this.tenant, notaId)
+      .run();
+    // Nota cancelada ou de estorno não vai ao Questor: os itens ficam como estão.
+    if (!notaDeJurosEMulta({ finNFe, tpNFDebito }) || nota.cancelada_em || Number(nota.estorno) === 1) return 0;
+
+    const lista = await this.naturezasDaEmpresa(nota.empresa_id);
+    const { results: itens } = await this.db
+      .prepare('SELECT id, cfop_original, cfop_novo, complemento FROM itens WHERE tenant_id = ? AND nota_id = ?')
+      .bind(this.tenant, notaId)
+      .all<any>();
+    const comandos: D1PreparedStatement[] = [];
+    const eventos: EventoAuditoria[] = [];
+    for (const i of itens) {
+      const cfop = cfopOutrasEntradas(i.cfop_original);
+      const compl = lista.some((n) => n.cfop === cfop && n.complemento === '050') ? '050' : null;
+      const cfopAntes = String(i.cfop_novo ?? '').trim();
+      if (cfopAntes === cfop && (i.complemento ?? null) === compl) continue;
+      comandos.push(
+        this.db
+          .prepare(
+            `UPDATE itens SET cfop_novo = ?, cfop_origem = 'sistema:juros-multa', cfop_excecao = 0, confianca = 'alta',
+                    complemento = ?, complemento_origem = ?
+              WHERE tenant_id = ? AND id = ?`,
+          )
+          .bind(cfop, compl, compl ? 'sistema' : null, this.tenant, i.id),
+      );
+      if (cfopAntes !== cfop) {
+        eventos.push(this.evento({
+          acao: 'alterar', entidade: 'item_nota', entidadeId: i.id,
+          campo: 'cfop', valorAntes: cfopAntes || null, valorDepois: cfop, origem: 'sistema',
+        }));
+      }
+      if ((i.complemento ?? null) !== compl) {
+        eventos.push(this.evento({
+          acao: 'alterar', entidade: 'item_nota', entidadeId: i.id,
+          campo: 'complemento', valorAntes: i.complemento ?? null, valorDepois: compl, origem: 'sistema',
+        }));
+      }
+    }
+    for (let k = 0; k < comandos.length; k += 100) await this.db.batch(comandos.slice(k, k + 100));
+    await this.aud.registrarLote(eventos);
+    return comandos.length;
+  }
+
+  /** As extensões lembradas dos produtos deste fornecedor na empresa: `COD|CFOP` → extensão. */
+  async extensoesAprendidas(empresaId: string, emitCnpj: string | null | undefined): Promise<Map<string, string>> {
+    this.exigirEmpresa(empresaId);
+    const cnpj = String(emitCnpj ?? '').trim();
+    if (!cnpj) return new Map();
+    const { results } = await this.db
+      .prepare('SELECT c_prod, cfop, complemento FROM extensoes_produto WHERE tenant_id = ? AND empresa_id = ? AND emit_cnpj = ?')
+      .bind(this.tenant, empresaId, cnpj)
+      .all<any>();
+    return new Map(results.map((r) => [chaveExtensao(r.c_prod, r.cfop), String(r.complemento)]));
   }
 
   /** À vista ou a prazo da empresa (01/12). Null = sem forma fixa. Fica na trilha. */

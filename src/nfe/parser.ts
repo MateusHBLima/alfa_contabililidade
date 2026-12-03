@@ -241,6 +241,8 @@ export function parseNFe(xml: string): NotaFiscal {
     modelo,
     dhEmi,
     tpNF: texto(ide['tpNF']),
+    finNFe: texto(ide['finNFe']),
+    tpNFDebito: texto(ide['tpNFDebito']),
     competencia,
     emit: {
       cnpj: emitCnpj,

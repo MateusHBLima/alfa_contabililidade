@@ -3,6 +3,7 @@ import { ErroParserNFe } from './tipos';
 import type { Repo } from '../db/repo';
 import { chavesParaBuscar, regrasDoItem, sugerir, CFOP_PELA_SAIDA, ORIGEM_NCM_DIVIDIDO, type ContextoNota, type PerfilEmpresa } from '../rules/engine';
 import { TODOS_CAMPOS, type Campo } from '../rules/campos';
+import { notaDeJurosEMulta, cfopOutrasEntradas } from './juros-multa';
 
 /**
  * Importacao de notas.
@@ -261,15 +262,23 @@ async function importarUma(
       `INSERT INTO notas
          (id, tenant_id, empresa_id, chave, numero, serie, modelo, emit_cnpj, emit_nome,
           emit_uf, dest_cnpj, dh_emi, competencia, valor_total, protocolo, status,
-          r2_original, hash_original, lote_id, origem, criado_em, criado_por, tp_nf, estorno)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'importada',?,?,?,?,?,?,?,?)`,
+          r2_original, hash_original, lote_id, origem, criado_em, criado_por, tp_nf, estorno,
+          fin_nfe, tp_nf_debito)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'importada',?,?,?,?,?,?,?,?,?,?)`,
     )
     .bind(
       notaId, tenant, empresa.id, nota.chave, nota.numero, nota.serie, nota.modelo,
       nota.emit.cnpj, nota.emit.nome, nota.emit.uf, nota.dest.cnpj, nota.dhEmi,
       nota.competencia, nota.vNF, nota.protocolo, chaveR2, hash, loteId, origem,
       repo.agora(), repo.contexto.sessao.usuarioId, nota.tpNF, estorno ? 1 : 0,
+      nota.finNFe ?? null, nota.tpNFDebito ?? null,
     );
+
+  // 03/12 (Taís): nota de DÉBITO de juros e multa (finNFe 6, tpNFDebito 04). Os itens vêm
+  // como compra (tomate, arroz), mas é cobrança de atraso: em qualquer empresa cai em
+  // outras entradas (x949) com a extensão 050 (juros e multa), se a empresa tiver.
+  const jurosMulta = notaDeJurosEMulta(nota);
+  const naturezasJuros = jurosMulta ? await repo.naturezasDaEmpresa(empresa.id) : [];
 
   // --- motor de regras: uma consulta para a nota inteira -----------------
   const todasChaves = nota.itens.flatMap((it) => chavesParaBuscar(it, nota.emit.cnpj));
@@ -321,6 +330,13 @@ async function importarUma(
 
     if (sug['cfop']!.regraId) preenchidos += 1;
 
+    let complemento: string | null = null;
+    if (jurosMulta) {
+      const cfop = cfopOutrasEntradas(item.CFOP);
+      sug['cfop'] = { ...sug['cfop']!, valor: cfop, origem: 'sistema:juros-multa', confianca: 'alta' };
+      if (naturezasJuros.some((n) => n.cfop === cfop && n.complemento === '050')) complemento = '050';
+    }
+
     inserts.push(
       repo.bd
         .prepare(
@@ -332,8 +348,8 @@ async function importarUma(
               credito_icms, credito_icms_origem, credito_pis, credito_pis_origem,
               credito_cofins, credito_cofins_origem, confianca, revisado,
               v_desc, v_frete, v_seg, v_outro, v_bc_icms, v_icms, v_bc_st, v_st, v_fcp_st, v_ipi,
-              valor_contabil, valores_lidos)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,1)`,
+              valor_contabil, valores_lidos, complemento, complemento_origem)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
         )
         .bind(
           repo.novoId(), tenant, notaId, item.nItem, item.cProd, item.cEAN, item.xProd,
@@ -346,8 +362,9 @@ async function importarUma(
           vazioParaNulo(sug['credito_icms']!.valor), sug['credito_icms']!.origem,
           vazioParaNulo(sug['credito_pis']!.valor), sug['credito_pis']!.origem,
           vazioParaNulo(sug['credito_cofins']!.valor), sug['credito_cofins']!.origem,
-          confianca,
+          jurosMulta ? 'alta' : confianca,
           ...valoresFiscaisBind(item),
+          complemento, complemento ? 'sistema' : null,
         ),
     );
   }
@@ -370,6 +387,7 @@ async function importarUma(
     } : {}),
   };
 }
+
 
 /** 2026-09-09T10:02:20-03:00 -> 09/09/2026. Sem Date: o fuso do servidor nao e o da nota. */
 function dataBr(iso: string): string {
@@ -430,7 +448,11 @@ export async function atualizarPalpitesDaNota(repo: Repo, nota: any, itens: any[
   const candidatas = await repo.carregarRegrasCandidatas(
     empresa.id, pendentes.flatMap((i) => chavesParaBuscar(comoItem(i) as any, nota.emit_cnpj)),
   );
-  const doSistema = (origem: unknown) => !String(origem ?? '').startsWith('manual');
+  // 03/12: o 1949 da nota de juros e multa também não é trocado por palpite nem regra.
+  const doSistema = (origem: unknown) => {
+    const o = String(origem ?? '');
+    return !o.startsWith('manual') && o !== 'sistema:juros-multa';
+  };
   // 26/10: o CFOP que veio (5910/6910/5949/6949) é regra fixa e vale também para o que foi
   // importado antes — por cima do chute do perfil e da regra aprendida, nunca do que alguém
   // digitou nem do que já foi conferido.
@@ -508,3 +530,5 @@ export async function atualizarPalpitesDaNota(repo: Repo, nota: any, itens: any[
   for (let k = 0; k < comandos.length; k += 100) await repo.bd.batch(comandos.slice(k, k + 100));
   return comandos.length;
 }
+
+export { notaDeJurosEMulta, cfopOutrasEntradas };

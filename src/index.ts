@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { Repo, ForaDoEscopo, ComplementoInvalido, type ContextoRequisicao, type ConflitoCfop } from './db/repo';
+import { finalidadeDoXml, notaDeJurosEMulta } from './nfe/juros-multa';
+import { comExtensoesAprendidas } from './questor/extensao-produto';
 import { formaDaNatureza, parDaForma, padroesParaForma } from './questor/forma-pagamento';
 import { Auditoria } from './db/auditoria';
 import {
@@ -3188,6 +3190,8 @@ app.get('/api/notas/:id', async (c) => {
     if (origem === 'perfil') return { fonte: 'perfil' };
     // 22/10: palpite pelo CFOP que veio (5910 → 1910, 5949 → 1949). Também ninguém ensinou.
     if (origem === 'saida') return { fonte: 'saida' };
+    // 03/12: nota de débito de juros e multa — sempre outras entradas (x949), extensão 050.
+    if (origem === 'sistema:juros-multa') return { fonte: 'juros' };
     // 27/10: NCM dividido - ninguém tratou este produto e o NCM já entrou com CFOPs diferentes.
     if (origem.startsWith(ORIGEM_NCM_DIVIDIDO)) {
       return { fonte: 'dividido', opcoes: origem.slice(ORIGEM_NCM_DIVIDIDO.length).split(',').filter(Boolean) };
@@ -3320,8 +3324,12 @@ app.get('/api/notas/:id', async (c) => {
   const naturezas = c.get('sessao').permissoes.has('notas.complemento') ? await repo.naturezasDaEmpresa(r.nota.empresa_id) : [];
   // 01/12: à vista ou a prazo da empresa, para aparecer na tela de quem cuida da extensão.
   const formaPagamento = naturezas.length ? ((await repo.obterEmpresa(r.nota.empresa_id))?.forma_pagamento ?? null) : null;
+  // 03/12: a extensão lembrada do produto aparece onde a linha não tem uma escolhida.
+  const itensComExtensao = naturezas.length
+    ? comExtensoesAprendidas(itens, await repo.extensoesAprendidas(r.nota.empresa_id, r.nota.emit_cnpj), naturezas, formaPagamento)
+    : itens;
 
-  return c.json({ nota: r.nota, itens, resumo, totaisCfop, naturezas, formaPagamento });
+  return c.json({ nota: r.nota, itens: itensComExtensao, resumo, totaisCfop, naturezas, formaPagamento });
 });
 
 /**
@@ -3354,7 +3362,7 @@ app.put('/api/empresas/:id/naturezas', async (c) => {
 app.put('/api/itens/:id/complemento', async (c) => {
   exigir(c.get('sessao'), 'notas.complemento');
   const { complemento } = z.object({ complemento: z.string().regex(/^(\d{3})?$/) }).parse(await c.req.json());
-  await c.get('repo').definirComplemento(c.req.param('id'), complemento);
+  await c.get('repo').definirComplemento(c.req.param('id'), complemento, { aprender: true });
   return c.json({ ok: true });
 });
 
@@ -3400,13 +3408,15 @@ app.post('/api/notas/:id/aplicar-complemento', async (c) => {
     return c.json({ erro: 'nota cancelada ou de estorno: a extensão não muda' }, 400);
   }
   const lista = await repo.naturezasDaEmpresa(r.nota.empresa_id);
+  const forma = (await repo.obterEmpresa(r.nota.empresa_id))?.forma_pagamento ?? null;
+  const linhas = comExtensoesAprendidas(r.itens as any[], await repo.extensoesAprendidas(r.nota.empresa_id, r.nota.emit_cnpj), lista, forma);
   const quais = itens ? new Set(itens) : null;
   const nomeForma = alvo === 'vista' ? 'à vista' : 'a prazo';
   let aplicados = 0;
   let iguais = 0;
   let semForma = 0;
   const pulados: { id: string; nItem: number; produto: string; cfop: string; motivo: string }[] = [];
-  for (const i of r.itens as any[]) {
+  for (const i of linhas) {
     if (quais && !quais.has(i.id)) continue;
     const cfop = String(i.cfop_novo ?? '').trim();
     const produto = String(i.x_prod_novo || i.x_prod_original || '');
@@ -3428,7 +3438,9 @@ app.post('/api/notas/:id/aplicar-complemento', async (c) => {
       if (!novo) { pular(`o CFOP ${cfop} não tem a extensão ${alvo}`); continue; }
     }
     if (novo === atual) { iguais++; continue; }
-    await repo.definirComplemento(i.id, novo);
+    // Extensão escolhida para a nota (010 em tudo) fica lembrada nos produtos; à vista/a
+    // prazo é da compra, não do produto, e não fica.
+    await repo.definirComplemento(i.id, novo, { aprender: alvo !== 'vista' && alvo !== 'prazo' });
     aplicados++;
   }
   return c.json({ ok: true, aplicados, iguais, semForma, pulados });
@@ -3908,7 +3920,10 @@ async function arquivoQuestorDaNota(c: any, notaId: string): Promise<
   if (!empresa) return { resposta: c.json({ erro: 'empresa fora do seu acesso' }, 404) };
   const obj = await c.env.XML_ORIGINAL.get(r.nota.r2_original);
   if (!obj) return { resposta: c.json({ erro: 'XML original não encontrado no arquivo' }, 500) };
-  const m = notaParaEntrada(r.nota, r.itens, await obj.text(), await repo.naturezasDaEmpresa(empresa.id), empresa.cnpj);
+  const naturezas = await repo.naturezasDaEmpresa(empresa.id);
+  // 03/12: item sem extensão escolhida vai com a lembrada do produto, se houver.
+  const itens = comExtensoesAprendidas(r.itens, await repo.extensoesAprendidas(empresa.id, r.nota.emit_cnpj), naturezas, empresa.forma_pagamento);
+  const m = notaParaEntrada(r.nota, itens, await obj.text(), naturezas, empresa.cnpj);
   if (!m.ok) return { resposta: c.json({ erro: `não dá para mandar ao Questor: ${m.erro}` }, 422) };
   const arquivo = montarEntradas200([m.entrada], await repo.regrasIcms(grupoIcms(empresa.regime)));
   return { nota: r.nota, empresa, arquivo, dataDocumentos: dataBr(m.entrada.dataEmissao) };
@@ -4123,6 +4138,43 @@ app.get('/api/questor/envios/:id', async (c) => {
       .bind(resumo, new Date().toISOString(), envio.id).run();
     return c.json({ ...envio, consulta: r.corpo });
   } catch (e) { return erroDoSyn(c, e); }
+});
+
+/**
+ * Notas de juros e multa que entraram antes de o sistema guardar a finalidade (03/12,
+ * Taís: "tu conseguiria fazer desde 1º do 11?"). Lê finNFe/tpNFDebito do XML original de
+ * cada nota do mês ainda sem finalidade e, nas de débito de juros e multa, põe x949.050
+ * como o importador faz hoje. Em fatias (`limite`, `depois`), para rodar o mês inteiro.
+ */
+app.post('/api/notas/finalidade/acertar', async (c) => {
+  const sessao = c.get('sessao');
+  exigir(sessao, 'notas.editar_cfop');
+  exigir(sessao, 'empresas.todas');
+  const { competencia, limite, depois } = z.object({
+    competencia: z.string().regex(/^\d{4}-\d{2}$/),
+    limite: z.number().int().min(1).max(200).default(50),
+    depois: z.string().max(60).default(''),
+  }).parse(await c.req.json());
+  const repo: Repo = c.get('repo');
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.id, n.numero, n.r2_original, n.emit_nome, e.razao_social AS empresa
+       FROM notas n JOIN empresas e ON e.id = n.empresa_id
+      WHERE n.tenant_id = ? AND n.competencia = ? AND n.fin_nfe IS NULL AND n.id > ?
+      ORDER BY n.id LIMIT ?`,
+  ).bind(sessao.tenantId, competencia, depois, limite).all<any>();
+  const jurosMulta: { notaId: string; numero: string | null; empresa: string; fornecedor: string | null; itens: number }[] = [];
+  const semXml: string[] = [];
+  for (const n of results) {
+    const obj = n.r2_original ? await c.env.XML_ORIGINAL.get(n.r2_original) : null;
+    if (!obj) { semXml.push(n.id); continue; }
+    const f = finalidadeDoXml(await obj.text());
+    const itens = await repo.acertarFinalidade(n.id, f.finNFe, f.tpNFDebito);
+    if (notaDeJurosEMulta(f)) jurosMulta.push({ notaId: n.id, numero: n.numero ?? null, empresa: n.empresa, fornecedor: n.emit_nome ?? null, itens });
+  }
+  return c.json({
+    lidas: results.length - semXml.length, jurosMulta, semXml,
+    proximo: results.length === limite ? results[results.length - 1].id : null,
+  });
 });
 
 // ------------------------------------------------------------------ exportação

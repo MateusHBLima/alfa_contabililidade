@@ -449,7 +449,7 @@ export type Procedencia = {
    * no "Conferir os que vieram certos" - a Sprite foi conferida 1102 por causa de outro
    * refrigerante, e ela achou que tinha ensinado errado.
    */
-  fonte: 'fixada' | 'aprendida' | 'parecido' | 'dividido' | 'manual' | 'perfil' | 'saida' | 'nenhuma';
+  fonte: 'fixada' | 'aprendida' | 'parecido' | 'dividido' | 'manual' | 'perfil' | 'saida' | 'juros' | 'nenhuma';
   /** quantas vezes a regra ja foi usada; so faz sentido em 'aprendida' e 'parecido' */
   usos?: number;
   /**

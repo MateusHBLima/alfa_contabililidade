@@ -48,6 +48,10 @@ export type NotaFiscal = {
   dhEmi: string | null;
   /** tpNF: '0' entrada, '1' saída (do ponto de vista do EMITENTE) */
   tpNF: string | null;
+  /** finNFe: 1 normal, 2 complementar, 3 ajuste, 4 devolução, 5 nota de crédito, 6 nota de débito */
+  finNFe?: string | null;
+  /** tpNFDebito (nota de débito): 04 = multa e juros */
+  tpNFDebito?: string | null;
   /** AAAA-MM derivado de dhEmi */
   competencia: string | null;
   emit: { cnpj: string; nome: string | null; uf: string | null };
