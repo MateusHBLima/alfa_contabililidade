@@ -3436,7 +3436,7 @@ $('#btn-cancelada')?.addEventListener('click', async () => {
 //   - um .zip com todas as notas 100% conferidas. Nota com item nao conferido fica
 //     de fora de proposito: palpite do sistema nao entra no Questor como decisao.
 
-const xc = { competencia: '', filtro: 'todas', notas: [], notaId: null, envios: {}, enviando: false, marcadas: new Set() };
+const xc = { competencia: '', filtro: 'todas', notas: [], notaId: null, envios: {}, enviando: false, marcadas: new Set(), fila: new Set(), falhou: {} };
 
 // 02/12 (Taís: "tem como aparecer ali que a nota tá cancelada?"): nota cancelada ou de
 // estorno não vai ao XML corrigido nem ao Questor, e a lista diz isso em vez de "pronta".
@@ -3485,6 +3485,8 @@ async function carregarListaXc() {
     return;
   }
   xc.marcadas = new Set();
+  xc.fila = new Set();
+  xc.falhou = {};
   xc.envios = {};
   if (pode('questor.enviar')) {
     try {
@@ -3532,8 +3534,7 @@ function renderListaXc() {
     <td class="mono">${esc(n.numero ?? '—')}</td>
     <td>${esc(n.emit_nome ?? n.emit_cnpj)}</td>
     <td class="num">${n.total_itens}</td>
-    <td><span class="selo ${s.cls}"><span class="ic">${s.ic}</span>${esc(s.txt)}</span>${xc.envios[n.id]?.situacao === 'enviado'
-      ? ' <span class="selo selo-conferido" title="Enviada ao Questor pelo Alfa Fiscal">⇪ no Questor</span>' : ''}</td>
+    <td><span class="selo ${s.cls}"><span class="ic">${s.ic}</span>${esc(s.txt)}</span>${seloEnvioXc(n.id)}</td>
     <td style="text-align:right;white-space:nowrap">
       <button class="btn sm" data-xc-ver="${n.id}">Ver XML</button>
       ${s.k === 'pendente' || s.k === 'bloqueada' ? `<button class="btn sm sutil" data-xc-tratar="${n.id}">Tratar →</button>` : ''}
@@ -3602,6 +3603,18 @@ $$('#xc-filtro button').forEach((b) => b.addEventListener('click', () => definir
 // 30/11 (Taís e Mateus): manda ao Questor, pelo SYN, as notas 100% conferidas do mês que
 // ainda não foram. Uma por vez, com a rota de nota (cada envio fica registrado); nota sem
 // complemento padrão para o CFOP é recusada pelo servidor e aparece no resumo.
+// 03/12 (Taís: "na segunda vez eu não sei se carregou ou não"): enquanto manda, a nota
+// marcada fica clarinha "na fila" e fica verde quando vai, com a vez e a hora do envio.
+function seloEnvioXc(id) {
+  if (xc.fila.has(id)) return ' <span class="selo selo-fila" title="Esperando a vez de ir ao Questor">◌ na fila</span>';
+  if (xc.falhou[id]) return ` <span class="selo selo-bloqueado" title="${esc(xc.falhou[id])}">▲ não foi ao Questor</span>`;
+  const e = xc.envios[id];
+  if (e?.situacao !== 'enviado') return '';
+  const vezes = Number(e.vezes ?? 1);
+  const hora = e.criado_em ? new Date(e.criado_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  return ` <span class="selo selo-conferido" title="Enviada ao Questor pelo Alfa Fiscal${vezes > 1 ? ` ${vezes} vezes` : ''}${hora ? `, a última em ${hora}` : ''}">⇪ no Questor${vezes > 1 ? ` · ${vezes}ª vez` : ''}${hora ? ` · ${esc(hora)}` : ''}</span>`;
+}
+
 function paraOQuestor() {
   return xc.notas.filter((n) => situacaoXc(n).k === 'pronta' && !n.cancelada_em && Number(n.estorno) !== 1
     && xc.envios[n.id]?.situacao !== 'enviado');
@@ -3649,19 +3662,31 @@ $('#xc-enviar-questor').addEventListener('click', async () => {
   $('#xc-enviar-questor').disabled = true;
   let enviadas = 0;
   const recusadas = [];
+  xc.fila = new Set(alvo.map((n) => n.id));
+  xc.falhou = {};
   for (const [i, n] of alvo.entries()) {
-    $('#xc-resumo').textContent = `Enviando ao Questor: ${i + 1} de ${alvo.length}…`;
+    renderListaXc();
+    $('#xc-resumo').textContent = `Enviando ao Questor: ${i + 1} de ${alvo.length}… Espere todas ficarem verdes antes de importar no Questor.`;
     try {
       await api(`/api/notas/${n.id}/questor/enviar`, { method: 'POST' });
       enviadas++;
+      const antes = xc.envios[n.id]?.situacao === 'enviado' ? Number(xc.envios[n.id].vezes ?? 1) : 0;
+      xc.envios[n.id] = { nota_id: n.id, situacao: 'enviado', criado_em: new Date().toISOString(), vezes: antes + 1 };
     } catch (e) {
+      xc.falhou[n.id] = e.message;
       recusadas.push(`NF ${n.numero ?? '—'} (${n.emit_nome ?? n.emit_cnpj}): ${e.message}`);
     }
+    xc.fila.delete(n.id);
     await new Promise((r) => setTimeout(r, 1100)); // o SYN aceita 2 chamadas por segundo
   }
   xc.enviando = false;
+  const falharam = { ...xc.falhou };
   await carregarListaXc();
-  const partes = [`${enviadas} de ${alvo.length} nota(s) enviada(s) ao Questor.`];
+  xc.falhou = falharam; // a marca vermelha fica até ela trocar de mês
+  renderListaXc();
+  const partes = [enviadas === alvo.length
+    ? `Pronto: as ${alvo.length} nota(s) foram ao Questor, todas verdes.`
+    : `${enviadas} de ${alvo.length} nota(s) enviada(s) ao Questor.`];
   if (recusadas.length) partes.push(`Não foram: ${recusadas.slice(0, 5).join(' · ')}${recusadas.length > 5 ? ` · e mais ${recusadas.length - 5}` : ''}.`);
   if (enviadas) partes.push('Agora é importar no Questor: Arquivos › Questor › Syn › Importar Dados Fiscais.');
   await avisar(partes.join(' '), 'Enviar ao Questor');
@@ -4646,8 +4671,8 @@ function comoValorTela(p) {
 function linhaPassaNoFiltro(l, filtro, qual) {
   const palavras = filtro.trim().split(/\s+/).filter((w) => w && !/^R\$$/i.test(w));
   if (!palavras.length) return true;
-  const texto = semAcentoMaiusc(qual === 'cfop'
-    ? [l.cfop, l.natureza, l.origem].join(' ')
+  const texto = semAcentoMaiusc(qual === 'cfop' || qual === 'naturezas'
+    ? [l.cfop, l.naturezaCodigo, l.natureza, l.origem].join(' ')
     : qual === 'nota'
       ? [l.x_prod_novo, l.x_prod_original, l.c_prod, l.ncm, l.unidade, l.cfop_novo, l.cfop_original,
           l.numero, l.emit_nome, l.emit_cnpj].join(' ')
@@ -4655,7 +4680,7 @@ function linhaPassaNoFiltro(l, filtro, qual) {
         ? [l.fornecedor, l.cnpj, l.descricao, l.descricaoOriginal, l.unidade, l.codigos, l.cfopVeio,
             (l.entradas ?? []).map((e) => e.cfop).join(' ')].join(' ')
         : [l.descricao, l.descricaoOriginal, l.unidade, l.cfops, l.codigos].join(' '));
-  const valores = (qual === 'cfop'
+  const valores = (qual === 'cfop' || qual === 'naturezas'
     ? [l.valorContabil, l.baseIcms, l.icms, l.outras, l.st, l.ipi]
     : qual === 'nota'
       ? [l.valor_total, l.valor_contabil, l.v_bc, l.v_icms, l.v_st, l.v_ipi, l.valor_nota]
@@ -4683,7 +4708,7 @@ function desenharRelatorio() {
     .filter((l) => !filtro || linhaPassaNoFiltro(l, filtro, qual));
   atualizarBotaoNaoFechou();
   const soma = (k) => linhas.reduce((s, l) => s + Number(l[k] ?? 0), 0);
-  const rotuloFiltro = `${linhas.length} de ${r.linhas.length} ${qual === 'cfop' ? 'CFOPs' : qual === 'nota' ? 'itens' : 'produtos'}`
+  const rotuloFiltro = `${linhas.length} de ${r.linhas.length} ${qual === 'cfop' ? 'CFOPs' : qual === 'naturezas' ? 'naturezas' : qual === 'nota' ? 'itens' : 'produtos'}`
     + (soNf ? ' que não fecharam' : '') + (filtro ? ` com “${esc(filtro)}”` : '');
   // O relatorio inclui o que ainda nao foi conferido - e diz isso, para o total
   // bater com o do outro sistema sem fazer palpite passar por decisao.
@@ -4701,6 +4726,21 @@ function desenharRelatorio() {
   const qtd = (v) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 4 });
   if (qual === 'nota') {
     desenharPorNota(r, linhas, filtro, rotuloFiltro);
+  } else if (qual === 'naturezas') {
+    // 03/12 (Taís): CFOP + extensão, como o "Totais ICMS por Natureza" do Questor. A linha
+    // abre as notas daquela natureza, para achar a que não bate.
+    cab.innerHTML = '<tr><th>Natureza (Questor)</th><th>Descrição</th><th class="num">Notas</th><th class="num">Itens</th><th class="num">Conferidos</th><th class="num">Valor contábil</th><th class="num">Base ICMS</th><th class="num">ICMS</th><th class="num">Outras</th><th class="num">ICMS ST</th><th class="num">IPI</th><th>CFOP original (itens)</th></tr>';
+    corpo.innerHTML = linhas.map((l) => `<tr class="rel-cfop" data-rel-natureza="${esc(l.naturezaCodigo)}" title="Clique para ver as notas desta natureza">
+      <td class="mono"><span class="seta">▸</span> <b>${esc(l.cfop)}</b></td><td>${esc(l.natureza ?? '')}${seloRegra(l)}</td>
+      <td class="num">${l.notas}</td><td class="num">${l.itens}</td><td class="num">${l.conferidos}</td>
+      <td class="num"><b>${moeda(l.valorContabil)}</b></td><td class="num">${moeda(l.baseIcms)}</td><td class="num">${moeda(l.icms)}</td>
+      <td class="num">${l.regra === 'outras' ? moeda(l.outras) : ''}</td>
+      <td class="num">${moeda(l.st)}</td><td class="num">${moeda(l.ipi)}</td><td class="tiny">${esc(l.origem)}</td></tr>`).join('');
+    const t = filtro
+      ? { notas: '—', itens: soma('itens'), conferidos: soma('conferidos'), valorContabil: soma('valorContabil'),
+          baseIcms: soma('baseIcms'), icms: soma('icms'), outras: soma('outras'), st: soma('st'), ipi: soma('ipi') }
+      : r.totais;
+    pe.innerHTML = `<tr><th>${filtro ? rotuloFiltro : 'Total'}</th><th></th><th class="num">${t.notas}</th><th class="num">${t.itens}</th><th class="num">${t.conferidos}</th><th class="num">${moeda(t.valorContabil)}</th><th class="num">${moeda(t.baseIcms)}</th><th class="num">${moeda(t.icms)}</th><th class="num">${moeda(t.outras ?? 0)}</th><th class="num">${moeda(t.st)}</th><th class="num">${moeda(t.ipi)}</th><th></th></tr>`;
   } else if (qual === 'cfop') {
     // Sintetico no formato do livro de entradas; clicar na linha abre as notas
     // daquele CFOP (analitico). Pedido da Tais, 22/09: "so um CFOP fechou (...)
@@ -4984,6 +5024,8 @@ $('#tbl-relatorio').addEventListener('click', async (ev) => {
   if (marcar) return alternarNaoFechou(marcar.closest('tr[data-rel-produto]'));
   const linhaProduto = ev.target.closest('tr[data-rel-produto]');
   if (linhaProduto) return abrirNotasDoProduto(linhaProduto);
+  const natLinha = ev.target.closest('tr[data-rel-natureza]');
+  if (natLinha) return abrirNotasDaNatureza(natLinha);
   const linha = ev.target.closest('tr[data-rel-cfop]');
   if (!linha) return;
   const cfop = linha.dataset.relCfop;
@@ -5019,6 +5061,31 @@ $('#tbl-relatorio').addEventListener('click', async (ev) => {
   }
 });
 
+
+// 03/12: as notas de uma natureza (já vieram com o relatório), com o valor dela em cada nota.
+function abrirNotasDaNatureza(linha) {
+  const codigo = linha.dataset.relNatureza;
+  const aberto = linha.nextElementSibling?.classList.contains('rel-notas');
+  if (aberto) { linha.nextElementSibling.remove(); linha.querySelector('.seta').textContent = '▸'; return; }
+  const l = (rel.ultimo?.linhas ?? []).find((x) => x.naturezaCodigo === codigo);
+  if (!l) return;
+  linha.querySelector('.seta').textContent = '▾';
+  const sub = document.createElement('tr');
+  sub.className = 'rel-notas';
+  const notas = l.notasLista ?? [];
+  const total = notas.reduce((s, n) => s + Number(n.valorContabil ?? 0), 0);
+  sub.innerHTML = `<td colspan="12"><div class="rel-notas-caixa">
+    <div class="rel-notas-topo"><b>${notas.length} nota(s) na natureza ${esc(l.cfop)}</b>
+      <span class="tiny">o valor é só dos itens desta natureza em cada nota</span></div>
+    <table><thead><tr><th>Emissão</th><th>Número</th><th>Fornecedor</th><th class="num">Valor contábil</th><th></th></tr></thead>
+    <tbody>${notas.map((n) => `<tr><td class="tiny">${esc(dataCurta(n.emissao))}</td><td class="mono">${esc(n.numero ?? '—')}</td>
+      <td>${esc(n.fornecedor ?? '')}</td><td class="num"><b>${moeda(n.valorContabil)}</b></td>
+      <td><button class="btn sm" data-abrir-nota-rel="${esc(n.notaId)}">Abrir →</button></td></tr>`).join('')}</tbody>
+    <tfoot><tr><th colspan="3">Total da natureza ${esc(l.cfop)}</th><th class="num">${moeda(total)}</th><th></th></tr></tfoot>
+    </table></div></td>`;
+  linha.after(sub);
+  pintarVistas(sub);
+}
 
 /* ---- Voltar para o relatório e marcas de "aberta" (reunião 25/09) ----
    Ela confere o relatório nota por nota com a auxiliar, que usa o Questor.

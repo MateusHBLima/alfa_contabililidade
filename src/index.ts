@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { Repo, ForaDoEscopo, ComplementoInvalido, type ContextoRequisicao, type ConflitoCfop } from './db/repo';
 import { finalidadeDoXml, notaDeJurosEMulta } from './nfe/juros-multa';
+import { montarRelatorioNaturezas } from './relatorios/naturezas';
 import { comExtensoesAprendidas } from './questor/extensao-produto';
 import { formaDaNatureza, parDaForma, padroesParaForma } from './questor/forma-pagamento';
 import { Auditoria } from './db/auditoria';
@@ -31,7 +32,7 @@ import { lerPfx, enviarParaCloudflare, removerDaCloudflare, ErroCertificado } fr
 import { resumirRespostaAdn, cpfValido, mascararCpf, chamarAdn, type PedidoAdn } from './captura/adn';
 import { baixarDaSef, executarBuscaAutomatica, mesesDaSef, coberturaDaSef, importarDaCaixa, aplicarEventosDaCaixa, testarConexao, buscaComCertificado, ponteConfigurada, enviarParaPonte, removerDaPonte, type AmbienteCaptura } from './captura/captura';
 import { ErroSef } from './captura/sefsc';
-import { montarRelatorioCfop, montarRelatorioProdutos, montarRelatorioFornecedores, csvFornecedores, chaveProduto, aplicarRegrasIcms, aplicarRegraNasNotas, grupoIcms, csvCfop, csvProdutos, csvAnalitico, notasDoAnalitico, totaisPorCfopDaNota } from './relatorios/relatorios';
+import { montarRelatorioCfop, montarRelatorioProdutos, montarRelatorioFornecedores, csvFornecedores, chaveProduto, aplicarRegrasIcms, aplicarRegraNasNotas, grupoIcms, csvCfop, csvNaturezas, csvProdutos, csvAnalitico, notasDoAnalitico, totaisPorCfopDaNota } from './relatorios/relatorios';
 import { valoresFiscaisBind } from './nfe/importador';
 import { lerPaginasQuestor, conferirComQuestor, ErroQuestor } from './relatorios/questor';
 import { SessaoItc, ErroItc, camposDoItem, aliquotaInterestadual, type ResultadoItc } from './relatorios/itc';
@@ -2230,7 +2231,7 @@ app.get('/api/empresas/:id/ultimas-alteracoes', async (c) => {
 app.get('/api/empresas/:id/relatorios/:qual', async (c) => {
   exigir(c.get('sessao'), 'notas.visualizar');
   const qual = c.req.param('qual');
-  if (!['cfop', 'produtos', 'fornecedores', 'analitico', 'notas'].includes(qual)) return c.json({ erro: 'relatório desconhecido' }, 404);
+  if (!['cfop', 'naturezas', 'produtos', 'fornecedores', 'analitico', 'notas'].includes(qual)) return c.json({ erro: 'relatório desconhecido' }, 404);
 
   const competencia = c.req.query('competencia') || undefined;
   if (competencia && !/^\d{4}(-\d{2})?$/.test(competencia)) {
@@ -2267,6 +2268,17 @@ app.get('/api/empresas/:id/relatorios/:qual', async (c) => {
     // item a item, igual ao relatório por CFOP, para os dois baterem.
     const regras = Object.fromEntries(await repo.regrasIcms(grupoIcms(empresa?.regime)));
     return c.json({ competencia: competencia ?? null, periodo: periodo ?? null, cfop: cfopFiltro ?? null, canceladas, estornos, regras, linhas });
+  }
+
+  // Por natureza do Questor, CFOP + extensão (03/12, pedido da Taís), com as notas de cada uma.
+  if (qual === 'naturezas') {
+    const relN = montarRelatorioNaturezas(
+      await repo.relatorioAnalitico(empresaId, competencia, undefined, periodo),
+      await repo.naturezasDaEmpresa(empresaId), await repo.extensoesDaEmpresa(empresaId),
+      empresa?.forma_pagamento ?? null, await repo.regrasIcms(grupoIcms(empresa?.regime)),
+    );
+    if (csv) return csvResposta(csvNaturezas(relN), `relatorio-naturezas-${sufixo}.csv`);
+    return c.json({ competencia: competencia ?? null, periodo: periodo ?? null, canceladas, estornos, ...relN });
   }
 
   // Por fornecedor e produto, com o CFOP que veio ao lado (16/10, pedido da Taís).
@@ -3914,8 +3926,12 @@ async function arquivoQuestorDaNota(c: any, notaId: string): Promise<
   { resposta: Response } | { nota: any; empresa: any; arquivo: string; dataDocumentos: string }
 > {
   const repo: Repo = c.get('repo');
-  const r = await repo.obterNotaComItens(notaId);
+  let r = await repo.obterNotaComItens(notaId);
   if (!r) return { resposta: c.json({ erro: 'nota não encontrada' }, 404) };
+  // Valores fiscais a reler (0042, desonerado): o arquivo sai com os valores certos.
+  if (r.itens.some((i: any) => Number(i.valores_lidos) !== 1) && await lerValoresFiscaisDaNota(c, r.nota.id, r.nota.r2_original)) {
+    r = (await repo.obterNotaComItens(notaId))!;
+  }
   const empresa = await repo.obterEmpresa(r.nota.empresa_id);
   if (!empresa) return { resposta: c.json({ erro: 'empresa fora do seu acesso' }, 404) };
   const obj = await c.env.XML_ORIGINAL.get(r.nota.r2_original);
@@ -4101,12 +4117,15 @@ app.get('/api/empresas/:id/questor/envios', async (c) => {
       ORDER BY e.criado_em DESC`,
   ).bind(c.get('sessao').tenantId, empresa.id, competencia).all<any>();
   // Vale o último envio de cada nota; um "enviado" anterior a um erro continua valendo.
+  // `vezes` (03/12): quantas vezes a nota já foi, para a tela mostrar "2ª vez".
   const porNota = new Map<string, any>();
+  const vezes = new Map<string, number>();
   for (const e of results) {
+    if (e.situacao === 'enviado') vezes.set(e.nota_id, (vezes.get(e.nota_id) ?? 0) + 1);
     const atual = porNota.get(e.nota_id);
     if (!atual || (atual.situacao !== 'enviado' && e.situacao === 'enviado')) porNota.set(e.nota_id, e);
   }
-  return c.json([...porNota.values()]);
+  return c.json([...porNota.values()].map((e) => ({ ...e, vezes: vezes.get(e.nota_id) ?? 0 })));
 });
 
 /** Pergunta ao Questor como ficou um envio e guarda a resposta. */

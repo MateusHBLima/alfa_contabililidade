@@ -895,6 +895,7 @@ describe('17/11: a pergunta do outro CFOP, o aviso em português simples e o fil
 
 describe('tela: 03/12 — escolher quais notas vão ao Questor', () => {
   const HTML = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const CSS_X = readFileSync(new URL('../public/estilo.css', import.meta.url), 'utf8');
   const corpo = APP.slice(APP.indexOf('function renderListaXc('), APP.indexOf("$('#xc-baixar-zip').addEventListener"));
   it('cada nota pronta tem a caixinha, e a do cabeçalho marca todas', () => {
     expect(HTML).toContain('id="xc-marcar-todas"');
@@ -911,6 +912,20 @@ describe('tela: 03/12 — escolher quais notas vão ao Questor', () => {
     expect(corpo).toContain('já foram e vão de novo');
     expect(corpo).toMatch(/Enviar \$\{marcadas\.length\} marcada\(s\) ao Questor/);
     // Trocar de mês ou mandar zera as marcas.
-    expect(APP).toMatch(/xc\.marcadas = new Set\(\);\n  xc\.envios = \{\};/);
+    expect(APP).toMatch(/xc\.marcadas = new Set\(\);\n  xc\.fila = new Set\(\);/);
+  });
+  it('reenvio: a nota fica "na fila" e fica verde quando vai, com a vez e a hora', () => {
+    expect(APP).toContain('◌ na fila');
+    expect(APP).toContain('ª vez');
+    expect(corpo).toContain('xc.fila = new Set(alvo.map((n) => n.id));');
+    expect(corpo).toContain('xc.fila.delete(n.id);');
+    expect(corpo).toContain('vezes: antes + 1');
+    expect(CSS_X).toContain('.selo-fila{');
+  });
+  it('relatório por natureza: botão, cabeçalho e as notas ao clicar', () => {
+    expect(HTML).toContain('data-rel="naturezas"');
+    expect(APP).toContain("<th>Natureza (Questor)</th>");
+    expect(APP).toMatch(/^function abrirNotasDaNatureza\(/m);
+    expect(APP).toContain("closest('tr[data-rel-natureza]')");
   });
 });
