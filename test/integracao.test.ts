@@ -105,7 +105,7 @@ describe('as migrações aplicam num SQLite real', () => {
     const tabelas = db.consultar<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
     );
-    expect(tabelas.length).toBe(39); // + questor_envios (0038) // + naturezas_empresa (0036) // + links_acesso (0034) // + segmento_regras e aviso_item (0033) // + produtos_nao_fecharam (0017), regras_icms (0018), certificados (0020), captura_empresas, captura_caixa e captura_buscas (0021), apuracao_marcas (0026), produto_atencao (0031), conversas do assistente (0032: conversa, mensagem, evento)
+    expect(tabelas.length).toBe(40); // + extensoes_produto (0041) // + questor_envios (0038) // + naturezas_empresa (0036) // + links_acesso (0034) // + segmento_regras e aviso_item (0033) // + produtos_nao_fecharam (0017), regras_icms (0018), certificados (0020), captura_empresas, captura_caixa e captura_buscas (0021), apuracao_marcas (0026), produto_atencao (0031), conversas do assistente (0032: conversa, mensagem, evento)
     expect(db.consultar('SELECT 1 FROM tenants')).toHaveLength(1);
     expect(db.consultar('SELECT 1 FROM papeis')).toHaveLength(4); // + Somente leitura (0029)
   });
@@ -7024,6 +7024,85 @@ describe('16/11: complemento da natureza (contábil), lista por empresa e permis
     expect((await req(`/api/empresas/${empresaId}/forma-pagamento`, put({ forma: 'talvez' }))).status).toBe(400);
   });
 
+  it('03/12: nota de débito de juros e multa cai em 1949 com a extensão 050, em qualquer empresa', async () => {
+    const empresaId = await repo.criarEmpresa({ cnpj: '11222333000181', razaoSocial: 'EMPRESA TESTE', uf: 'SC', perfil: 'revenda' });
+    await repo.substituirNaturezas(empresaId, [
+      { cfop: '1102', complemento: '002', descricao: 'Compra para comerc - a prazo', padrao: true },
+      { cfop: '1949', complemento: '001', descricao: 'outras entradas', padrao: true },
+      { cfop: '1949', complemento: '050', descricao: 'OUTRAS ENTRADAS - Juros e multa IBS e CBS' },
+    ]);
+    const debito = (sufixo: string) => outraNota(XML, sufixo, [['<idDest>1</idDest>', '<idDest>1</idDest><finNFe>6</finNFe><tpNFDebito>04</tpNFDebito>']]);
+    await importarArquivos(repo, r2 as any, empresaId, [{ nome: 'd.xml', conteudo: debito('75') }, { nome: 'n.xml', conteudo: outraNota(XML, '76') }]);
+    const notas = db.consultar<any>('SELECT id, numero, fin_nfe, tp_nf_debito FROM notas ORDER BY numero');
+    const nd = notas.find((n) => n.fin_nfe === '6')!;
+    const nn = notas.find((n) => n.fin_nfe !== '6')!;
+    expect(nd.tp_nf_debito).toBe('04');
+    // Os itens vieram 5102/5405 e mesmo assim vão para outras entradas, com a 050.
+    expect(db.consultar<any>('SELECT DISTINCT cfop_novo, cfop_origem, complemento, confianca FROM itens WHERE nota_id = ?', nd.id))
+      .toEqual([{ cfop_novo: '1949', cfop_origem: 'sistema:juros-multa', complemento: '050', confianca: 'alta' }]);
+    // A nota normal da mesma empresa segue o caminho de sempre.
+    expect(db.consultar<any>("SELECT COUNT(*) AS n FROM itens WHERE nota_id = ? AND (cfop_novo = '1949' OR complemento IS NOT NULL)", nn.id)).toEqual([{ n: 0 }]);
+    // Abrir a nota (que reaplica os palpites) não troca o 1949; a tela avisa e diz de onde veio.
+    const req = como(await entrar('contadora@alfacontabil.net'));
+    const nt = (await (await req(`/api/notas/${nd.id}`)).json()) as any;
+    expect(nt.nota.fin_nfe).toBe('6');
+    expect(nt.itens.every((i: any) => i.cfop_novo === '1949' && i.procedencia?.fonte === 'juros')).toBe(true);
+    expect(db.consultar<any>('SELECT DISTINCT cfop_novo FROM itens WHERE nota_id = ?', nd.id)).toEqual([{ cfop_novo: '1949' }]);
+
+    // Empresa sem a 1949.050 na lista: vai 1949 sem extensão escolhida (vale o padrão dela).
+    const outra = await repo.criarEmpresa({ cnpj: '57873413000106', razaoSocial: 'OUTRA', uf: 'SC', perfil: 'revenda' });
+    const sem = outraNota(XML, '77', [['<idDest>1</idDest>', '<idDest>1</idDest><finNFe>6</finNFe><tpNFDebito>04</tpNFDebito>'], ['11222333000181', '57873413000106']]);
+    await importarArquivos(repo, r2 as any, outra, [{ nome: 's.xml', conteudo: sem }]);
+    const ns = db.consultar<any>('SELECT id FROM notas WHERE empresa_id = ?', outra)[0];
+    expect(ns).toBeTruthy();
+    expect(db.consultar<any>('SELECT DISTINCT cfop_novo, complemento FROM itens WHERE nota_id = ?', ns.id)).toEqual([{ cfop_novo: '1949', complemento: null }]);
+  });
+
+  it('03/12: nota de juros e multa que entrou antes também vai para 1949.050, lendo o XML guardado', async () => {
+    const empresaId = await repo.criarEmpresa({ cnpj: '11222333000181', razaoSocial: 'EMPRESA TESTE', uf: 'SC', perfil: 'revenda' });
+    await repo.substituirNaturezas(empresaId, [
+      { cfop: '1102', complemento: '002', padrao: true },
+      { cfop: '1949', complemento: '001', padrao: true },
+      { cfop: '1949', complemento: '050', descricao: 'OUTRAS ENTRADAS - Juros e multa IBS e CBS' },
+    ]);
+    const debito = outraNota(XML, '78', [['<idDest>1</idDest>', '<idDest>1</idDest><finNFe>6</finNFe><tpNFDebito>04</tpNFDebito>']]);
+    await importarArquivos(repo, r2 as any, empresaId, [{ nome: 'd.xml', conteudo: debito }, { nome: 'n.xml', conteudo: outraNota(XML, '79') }]);
+    // Como estavam as notas de antes da 0040: sem finalidade, e a Taís tinha tratado como compra.
+    db.consultar("UPDATE notas SET fin_nfe = NULL, tp_nf_debito = NULL");
+    db.consultar("UPDATE itens SET cfop_novo = '1102', cfop_origem = 'manual', complemento = NULL, complemento_origem = NULL, revisado = 1");
+    const comp = (db.consultar<any>('SELECT competencia FROM notas LIMIT 1')[0]).competencia;
+    const req = como(await entrar('contadora@alfacontabil.net'));
+
+    let r = await req('/api/notas/finalidade/acertar', { method: 'POST', body: JSON.stringify({ competencia: comp, limite: 1 }) });
+    expect(r.status).toBe(200);
+    let corpo = (await r.json()) as any;
+    expect(corpo.lidas).toBe(1);
+    expect(corpo.proximo).toBeTruthy();
+    const juros: any[] = [...corpo.jurosMulta];
+    r = await req('/api/notas/finalidade/acertar', { method: 'POST', body: JSON.stringify({ competencia: comp, limite: 1, depois: corpo.proximo }) });
+    corpo = (await r.json()) as any;
+    juros.push(...corpo.jurosMulta);
+    expect(juros).toHaveLength(1);
+
+    const nd = db.consultar<any>("SELECT id FROM notas WHERE fin_nfe = '6'")[0];
+    expect(juros[0].notaId).toBe(nd.id);
+    expect(db.consultar<any>('SELECT DISTINCT cfop_novo, cfop_origem, complemento FROM itens WHERE nota_id = ?', nd.id))
+      .toEqual([{ cfop_novo: '1949', cfop_origem: 'sistema:juros-multa', complemento: '050' }]);
+    // A nota normal ficou como a Taís deixou, e não é lida de novo.
+    expect(db.consultar<any>("SELECT DISTINCT cfop_novo FROM itens WHERE nota_id <> ?", nd.id)).toEqual([{ cfop_novo: '1102' }]);
+    corpo = (await (await req('/api/notas/finalidade/acertar', { method: 'POST', body: JSON.stringify({ competencia: comp }) })).json()) as any;
+    expect(corpo).toMatchObject({ lidas: 0, jurosMulta: [], proximo: null });
+    // A troca fica na trilha, item por item.
+    expect(db.consultar<any>("SELECT COUNT(*) AS n FROM auditoria WHERE campo = 'cfop' AND valor_depois = '1949' AND origem = 'sistema'")[0].n)
+      .toBe(db.consultar<any>('SELECT COUNT(*) AS n FROM itens WHERE nota_id = ?', nd.id)[0].n);
+    // Fora da trava "um produto, um CFOP", dos dois lados: conferir a de juros (1949) e a
+    // normal (1102) não pergunta nada das anteriores.
+    const nn = db.consultar<any>("SELECT id FROM notas WHERE id <> ?", nd.id)[0];
+    expect((await req(`/api/notas/${nd.id}/conferir`, { method: 'POST', body: '{}' })).status).toBe(200);
+    expect((await req(`/api/notas/${nn.id}/conferir`, { method: 'POST', body: '{}' })).status).toBe(200);
+    expect(db.consultar<any>('SELECT DISTINCT cfop_novo FROM itens WHERE nota_id = ?', nd.id)).toEqual([{ cfop_novo: '1949' }]);
+  });
+
   it('01/12: sem a permissão do contábil não muda a forma nem a extensão da nota', async () => {
     const empresaId = await repo.criarEmpresa({ cnpj: '11222333000181', razaoSocial: 'EMPRESA TESTE', uf: 'SC', perfil: 'revenda' });
     await importarArquivos(repo, r2 as any, empresaId, [{ nome: 'a.xml', conteudo: outraNota(XML, '74') }]);
@@ -7034,6 +7113,7 @@ describe('16/11: complemento da natureza (contábil), lista por empresa e permis
     const nota = (db.consultar('SELECT id FROM notas')[0] as any).id;
     expect((await req(`/api/empresas/${empresaId}/forma-pagamento`, put({ forma: 'vista' }))).status).toBe(403);
     expect((await req(`/api/notas/${nota}/aplicar-complemento`, { method: 'POST', body: JSON.stringify({ alvo: '001' }) })).status).toBe(403);
+    expect((await req('/api/notas/finalidade/acertar', { method: 'POST', body: JSON.stringify({ competencia: '2026-11' }) })).status).toBe(403);
   });
 });
 

@@ -354,6 +354,9 @@ tr.nota-andando td:first-child{box-shadow:inset 3px 0 0 var(--primary-2)}
 .proc-aprendida{background:var(--ok);color:#fff;font-weight:800;font-size:12px;padding:3px 9px;letter-spacing:.2px;box-shadow:0 1px 0 rgba(0,0,0,.08)}
 .proc-perfil{background:var(--warn-soft);color:var(--warn)}
 .proc-saida{background:var(--warn-soft);color:var(--warn)}
+/* 03/12: nota de débito de juros e multa (1949.050). */
+.proc-juros{background:var(--warn-soft);color:var(--warn)}
+#tbl-xc .col-marca{width:28px;text-align:center}
 
 /* Os dois estados que dividem o antigo "Pronto": mesma tranquilidade, origem
    diferente. Nenhum dos dois destaca a linha. */

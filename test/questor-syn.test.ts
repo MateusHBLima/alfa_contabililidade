@@ -448,6 +448,62 @@ describe('rotas do Questor SYN', () => {
     expect(await (await req(`/api/empresas/${empresaId}/questor/envios?competencia=1999-01`)).json()).toEqual([]);
   });
 
+  it('03/12: a extensão escolhida fica lembrada no produto e vale nas outras notas dele', async () => {
+    await req(`/api/empresas/${empresaId}/naturezas`, {
+      method: 'PUT', body: JSON.stringify({ naturezas: [
+        { cfop: '1556', complemento: '007', descricao: 'Compra mat. DESP. ADM. a Vista' },
+        { cfop: '1556', complemento: '008', descricao: 'Compra mat. DESP. ADM. a Prazo', padrao: true },
+        { cfop: '1556', complemento: '009', descricao: 'Compra Material DESP. ADM. Limpeza e Conservação a Vista' },
+        { cfop: '1556', complemento: '010', descricao: 'Compra Material DESP. ADM. Limpeza e Conservação a Prazo' },
+        { cfop: '1102', complemento: '002', padrao: true }, { cfop: '1403', complemento: '002', padrao: true },
+      ] }),
+    });
+    // Outra nota do mesmo fornecedor, com os mesmos produtos.
+    const CHAVE = '42260783646984003044550010005047671000722978';
+    const segunda = XML.replaceAll(CHAVE, CHAVE.slice(0, 42) + '91').replace('<nNF>504767</nNF>', '<nNF>504791</nNF>');
+    await importarArquivos(repo, r2 as any, empresaId, [{ nome: 'n2.xml', conteudo: segunda }]);
+    db.consultar(`UPDATE itens SET cfop_novo = CASE WHEN n_item = 1 THEN '1556' WHEN n_item = 2 THEN '1102' ELSE '1403' END`);
+    const [a, b] = (db.consultar('SELECT id FROM notas ORDER BY numero') as any[]).map((n) => n.id as string);
+    const item = (nota: string, n: number) => (db.consultar(`SELECT id FROM itens WHERE nota_id = '${nota}' AND n_item = ${n}`) as any[])[0].id as string;
+    const extDoArquivo = async (nota: string) => registros(await (await req(`/api/notas/${nota}/questor/arquivo`)).text())
+      .filter((l) => l[0] === 'E').map((l) => l[2]);
+
+    // A Deysi põe a limpeza (010) no produto 1 da primeira nota.
+    expect((await req(`/api/itens/${item(a!, 1)}/complemento`, { method: 'PUT', body: JSON.stringify({ complemento: '010' }) })).status).toBe(200);
+    expect(db.consultar('SELECT c_prod, cfop, complemento FROM extensoes_produto')).toEqual([{ c_prod: '7891', cfop: '1556', complemento: '010' }]);
+
+    // A segunda nota já vem com ela, na tela e no arquivo, sem ninguém escolher; o resto segue o padrão.
+    let nt = (await (await req(`/api/notas/${b}`)).json()) as any;
+    expect(nt.itens.find((i: any) => i.n_item === 1)).toMatchObject({ complemento: '010', complemento_origem: 'produto' });
+    expect(await extDoArquivo(b!)).toEqual(['1556010', '1102002', '1403002']);
+    expect(db.consultar(`SELECT complemento FROM itens WHERE id = '${item(b!, 1)}'`)).toEqual([{ complemento: null }]);
+
+    // Empresa sempre à vista: a lembrada vai para o par à vista (009).
+    await req(`/api/empresas/${empresaId}/forma-pagamento`, { method: 'PUT', body: JSON.stringify({ forma: 'vista' }) });
+    expect(await extDoArquivo(b!)).toEqual(['1556009', '1102002', '1403002']);
+    await req(`/api/empresas/${empresaId}/forma-pagamento`, { method: 'PUT', body: JSON.stringify({ forma: null }) });
+
+    // Escolha na linha manda: a segunda nota vai 007 e a memória passa a 007; a primeira fica 010.
+    await req(`/api/itens/${item(b!, 1)}/complemento`, { method: 'PUT', body: JSON.stringify({ complemento: '007' }) });
+    expect(await extDoArquivo(a!)).toEqual(['1556010', '1102002', '1403002']);
+    expect(db.consultar('SELECT complemento FROM extensoes_produto')).toEqual([{ complemento: '007' }]);
+
+    // À vista/a prazo na nota toda é da compra, não do produto: não muda a memória.
+    await req(`/api/notas/${a}/aplicar-complemento`, { method: 'POST', body: JSON.stringify({ alvo: 'prazo', itens: [item(a!, 1)] }) });
+    expect(db.consultar('SELECT complemento FROM extensoes_produto')).toEqual([{ complemento: '007' }]);
+    // Extensão escolhida para a nota toda fica lembrada.
+    await req(`/api/notas/${a}/aplicar-complemento`, { method: 'POST', body: JSON.stringify({ alvo: '009', itens: [item(a!, 1)] }) });
+    expect(db.consultar('SELECT complemento FROM extensoes_produto')).toEqual([{ complemento: '009' }]);
+    // Fica na trilha.
+    expect((db.consultar(`SELECT valor_depois FROM auditoria WHERE campo = 'extensao_produto' ORDER BY id`) as any[]).length).toBe(3);
+
+    // Trocou o CFOP e voltou: a lembrada do 1556 continua valendo.
+    db.consultar(`UPDATE itens SET cfop_novo = '1102', complemento = NULL, complemento_origem = NULL WHERE id = '${item(b!, 1)}'`);
+    expect((await extDoArquivo(b!))[0]).toBe('1102002');
+    db.consultar(`UPDATE itens SET cfop_novo = '1556' WHERE id = '${item(b!, 1)}'`);
+    expect((await extDoArquivo(b!))[0]).toBe('1556009');
+  });
+
   it('sem a permissão, nada das rotas do Questor', async () => {
     db.consultar(`DELETE FROM papel_permissoes WHERE permissao = 'questor.enviar'`);
     for (const [c, m] of [[`/api/questor/syn`, 'GET'], [`/api/notas/${notaId()}/questor/arquivo`, 'GET'], [`/api/notas/${notaId()}/questor/enviar`, 'POST'], [`/api/empresas/${empresaId}/questor/acesso`, 'POST'], [`/api/empresas/${empresaId}/questor/dados`, 'GET'], [`/api/empresas/${empresaId}/questor/envios?competencia=2026-11`, 'GET']] as const) {

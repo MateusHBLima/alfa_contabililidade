@@ -111,7 +111,7 @@ describe('a tela desenha tudo que o servidor manda', () => {
   it('toda fonte de procedência é desenhada pela tela e tem cor', () => {
     const bloco = ALERTAS.match(/fonte: ([^;]+);/)!;
     const fontes = entreAspas(bloco[1]!).filter((f) => f !== 'nenhuma');
-    expect(fontes.sort()).toEqual(['aprendida', 'dividido', 'fixada', 'manual', 'parecido', 'perfil', 'saida']); // + parecido (15/10, Sprite), + saida (22/10, 5910 → 1910), + dividido (27/10, açúcar)
+    expect(fontes.sort()).toEqual(['aprendida', 'dividido', 'fixada', 'juros', 'manual', 'parecido', 'perfil', 'saida']); // + juros (03/12, nota de débito de juros e multa) // + parecido (15/10, Sprite), + saida (22/10, 5910 → 1910), + dividido (27/10, açúcar)
 
     for (const f of fontes) {
       expect(APP, `a tela não trata procedência "${f}"`).toContain(`'${f}'`);
@@ -843,7 +843,9 @@ describe('17/11: toda escrita de CFOP passa pela trava', () => {
   });
 
   it('no repositório, só os métodos conhecidos gravam CFOP ou marcam conferido', () => {
-    const CONHECIDOS = new Set(['aplicarCfopEmLote', 'resolverOutroCfop', 'alterarItem', 'conferirItens', 'corrigirNomesDeOutroProduto']);
+    // acertarFinalidade (03/12): nota de débito de juros e multa vai para x949 por regra, e
+    // essas notas ficam fora da trava dos dois lados (ver `outroCfopNasAnteriores`).
+    const CONHECIDOS = new Set(['aplicarCfopEmLote', 'resolverOutroCfop', 'alterarItem', 'conferirItens', 'corrigirNomesDeOutroProduto', 'acertarFinalidade']);
     const achados = new Set<string>();
     for (const m of REPO.matchAll(/UPDATE itens SET/g)) {
       const comando = REPO.slice(m.index!, m.index! + 400).split('WHERE')[0]!;
@@ -888,5 +890,27 @@ describe('17/11: a pergunta do outro CFOP, o aviso em português simples e o fil
     const ths = HTML.slice(HTML.indexOf('<table id="tbl-empresas">'), HTML.indexOf('</thead>', HTML.indexOf('<table id="tbl-empresas">'))).split('<th>').length - 1;
     expect(ths).toBe(8);
     expect(APP).toContain('colspan="8" class="vazio">Nenhuma empresa cadastrada.');
+  });
+});
+
+describe('tela: 03/12 — escolher quais notas vão ao Questor', () => {
+  const HTML = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const corpo = APP.slice(APP.indexOf('function renderListaXc('), APP.indexOf("$('#xc-baixar-zip').addEventListener"));
+  it('cada nota pronta tem a caixinha, e a do cabeçalho marca todas', () => {
+    expect(HTML).toContain('id="xc-marcar-todas"');
+    expect(corpo).toContain('data-xc-marca=');
+    expect(corpo).toContain("ev.target.id === 'xc-marcar-todas'");
+    // A tabela ganhou a coluna: as linhas vazias ocupam as 7.
+    const ths = HTML.slice(HTML.indexOf('<table id="tbl-xc">'), HTML.indexOf('</thead>', HTML.indexOf('<table id="tbl-xc">'))).match(/<th[ >]/g)?.length;
+    expect(ths).toBe(7);
+    const lista = APP.slice(APP.indexOf('async function carregarListaXc('), APP.indexOf('function definirFiltroXc('));
+    expect(lista).not.toContain('colspan="6"');
+  });
+  it('com marca, manda só as marcadas, mesmo as que já foram, e avisa quais vão de novo', () => {
+    expect(corpo).toContain('const alvo = marcadas.length ? marcadas : paraOQuestor();');
+    expect(corpo).toContain('já foram e vão de novo');
+    expect(corpo).toMatch(/Enviar \$\{marcadas\.length\} marcada\(s\) ao Questor/);
+    // Trocar de mês ou mandar zera as marcas.
+    expect(APP).toMatch(/xc\.marcadas = new Set\(\);\n  xc\.envios = \{\};/);
   });
 });

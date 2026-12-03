@@ -2127,6 +2127,9 @@ function renderItens() {
     (ehCpf(n.nota.emit_cnpj) && !cancelada
       ? `<div class="faixa-cpf"><b>👤 Fornecedor PESSOA FÍSICA (CPF ${esc(cpfParcial(n.nota.emit_cnpj))})</b> — tem o imposto da compra de pessoa física para o outro setor.</div>`
       : '') +
+    (String(n.nota.fin_nfe ?? '') === '6' && String(n.nota.tp_nf_debito ?? '') === '04' && !cancelada
+      ? `<div class="faixa-cpf"><b>% Nota de DÉBITO — juros e multa</b> — o fornecedor cobrou atraso. Não é compra: os itens vão em outras entradas (1949) com a extensão 050.</div>`
+      : '') +
     (cancelada
       ? `<div class="faixa critico"><b>⊘ Nota cancelada</b> — vale zero: fica fora das somas, dos relatórios e do XML corrigido.
            <span class="porque">${esc(n.nota.cancelada_motivo ?? '')}${n.nota.cancelada_em ? ' · ' + dataCurta(n.nota.cancelada_em) : ''}</span></div>`
@@ -2363,7 +2366,9 @@ function celulaComplemento(i, n = estado.notaAberta, atributo = 'data-compl') {
   const travada = !!n?.nota?.cancelada_em || Number(n?.nota?.estorno) === 1;
   return `<td class="celula-edit">
     <select class="compl${ehPadrao ? ' compl-padrao' : ''}" ${atributo}="${esc(i.id)}"${travada ? ' disabled' : ''}
-      title="${ehPadrao ? 'Padrão da empresa para o CFOP ' + esc(cfop) + '. Escolha outro se esta nota for diferente.' : 'Escolhido nesta linha'}">
+      title="${ehPadrao ? 'Padrão da empresa para o CFOP ' + esc(cfop) + '. Escolha outro se esta nota for diferente.'
+        : i.complemento_origem === 'produto' ? 'Lembrada: é a extensão já escolhida para este produto. Escolha outra se esta nota for diferente.'
+        : 'Escolhido nesta linha'}">
       ${padrao ? '' : `<option value=""${valor ? '' : ' selected'}>— escolha —</option>`}
       ${ops.map((o) => `<option value="${esc(o.complemento)}"${o.complemento === valor ? ' selected' : ''}>${esc(naturezaCompleta(cfop, o.complemento))}${o.descricao ? ' · ' + esc(o.descricao) : ''}${o.padrao ? ' (padrão)' : ''}</option>`).join('')}
     </select>
@@ -2529,6 +2534,10 @@ function selinhoProcedencia(p, itemId = null) {
   }
   if (fonte === 'perfil') {
     return `<span class="proc proc-perfil" title="Ninguém ensinou este item ainda — o valor é palpite pelo perfil fiscal da empresa">● palpite do perfil</span>`;
+  }
+  if (fonte === 'juros') {
+    // 03/12 (Taís): nota de débito de juros e multa cai sempre em outras entradas, extensão 050.
+    return `<span class="proc proc-juros" title="Nota de DÉBITO de juros e multa: os itens vão em outras entradas (1949/2949) com a extensão 050, em qualquer empresa. Dá para trocar na mão num caso diferente.">● nota de juros e multa</span>`;
   }
   if (fonte === 'saida') {
     // 26/10: regra fixa da contabilidade (5910 → 1910, 6910 → 2910, 5949 → 1949, 6949 → 2949).
@@ -3427,7 +3436,7 @@ $('#btn-cancelada')?.addEventListener('click', async () => {
 //   - um .zip com todas as notas 100% conferidas. Nota com item nao conferido fica
 //     de fora de proposito: palpite do sistema nao entra no Questor como decisao.
 
-const xc = { competencia: '', filtro: 'todas', notas: [], notaId: null, envios: {}, enviando: false };
+const xc = { competencia: '', filtro: 'todas', notas: [], notaId: null, envios: {}, enviando: false, marcadas: new Set() };
 
 // 02/12 (Taís: "tem como aparecer ali que a nota tá cancelada?"): nota cancelada ou de
 // estorno não vai ao XML corrigido nem ao Questor, e a lista diz isso em vez de "pronta".
@@ -3464,17 +3473,18 @@ async function carregarListaXc() {
   const corpo = $('#tbl-xc tbody');
   if (!xc.competencia) {
     xc.notas = [];
-    corpo.innerHTML = '<tr><td colspan="6" class="vazio">Importe notas desta empresa para gerar XML corrigido.</td></tr>';
+    corpo.innerHTML = '<tr><td colspan="7" class="vazio">Importe notas desta empresa para gerar XML corrigido.</td></tr>';
     $('#xc-resumo').textContent = '';
     return;
   }
-  corpo.innerHTML = '<tr><td colspan="6" class="vazio">carregando…</td></tr>';
+  corpo.innerHTML = '<tr><td colspan="7" class="vazio">carregando…</td></tr>';
   try {
     xc.notas = await api(`/api/empresas/${estado.empresaId}/notas?competencia=${xc.competencia}`);
   } catch (e) {
-    corpo.innerHTML = `<tr><td colspan="6" class="vazio">Não consegui listar as notas: ${esc(e.message)}</td></tr>`;
+    corpo.innerHTML = `<tr><td colspan="7" class="vazio">Não consegui listar as notas: ${esc(e.message)}</td></tr>`;
     return;
   }
+  xc.marcadas = new Set();
   xc.envios = {};
   if (pode('questor.enviar')) {
     try {
@@ -3493,18 +3503,31 @@ function renderListaXc() {
     `${prontas} de ${xc.notas.length} nota(s) prontas para exportar — entram no .zip só as que têm todos os itens conferidos.`;
   $('#xc-baixar-zip').disabled = prontas === 0;
   const btnQ = $('#xc-enviar-questor');
-  btnQ.classList.toggle('hidden', !pode('questor.enviar'));
-  btnQ.disabled = xc.enviando || paraOQuestor().length === 0;
+  const podeQ = pode('questor.enviar');
+  btnQ.classList.toggle('hidden', !podeQ);
+  const marcadas = notasMarcadasXc();
+  btnQ.textContent = marcadas.length ? `⇪ Enviar ${marcadas.length} marcada(s) ao Questor` : '⇪ Enviar conferidas ao Questor';
+  btnQ.disabled = xc.enviando || (marcadas.length === 0 && paraOQuestor().length === 0);
+  const todas = $('#xc-marcar-todas');
+  const elegiveis = com.filter((x) => x.s.k === 'pronta');
+  todas.classList.toggle('hidden', !podeQ || elegiveis.length === 0);
+  todas.checked = elegiveis.length > 0 && marcadas.length === elegiveis.length;
+  todas.indeterminate = marcadas.length > 0 && marcadas.length < elegiveis.length;
+  if (podeQ && elegiveis.length > 0 && marcadas.length === 0 && paraOQuestor().length === 0) {
+    $('#xc-resumo').textContent += ' As prontas já foram ao Questor: para mandar de novo, marque na caixinha.';
+  }
 
   const lista = com.filter((x) => xc.filtro === 'todas' || (xc.filtro === 'prontas' ? x.s.k === 'pronta' : x.s.k === 'pendente' || x.s.k === 'bloqueada'));
   if (lista.length === 0) {
-    corpo.innerHTML = `<tr><td colspan="6" class="vazio">${
+    corpo.innerHTML = `<tr><td colspan="7" class="vazio">${
       xc.filtro === 'prontas' ? 'Nenhuma nota com todos os itens conferidos ainda.' : 'Nenhuma nota pendente neste mês.'}
       <button class="btn sm" id="xc-ver-todas">Ver todas as ${xc.notas.length} notas</button></td></tr>`;
     $('#xc-ver-todas')?.addEventListener('click', () => definirFiltroXc('todas'));
     return;
   }
   corpo.innerHTML = lista.map(({ n, s }) => `<tr class="${n.id === xc.notaId ? 'nota-andando' : ''}">
+    <td class="col-marca">${podeQ && s.k === 'pronta'
+      ? `<input type="checkbox" data-xc-marca="${esc(n.id)}"${xc.marcadas.has(n.id) ? ' checked' : ''} title="Marcar para mandar ao Questor${xc.envios[n.id]?.situacao === 'enviado' ? ' de novo' : ''}">` : ''}</td>
     <td class="tiny">${esc(dataCurta(n.dh_emi))}</td>
     <td class="mono">${esc(n.numero ?? '—')}</td>
     <td>${esc(n.emit_nome ?? n.emit_cnpj)}</td>
@@ -3584,14 +3607,39 @@ function paraOQuestor() {
     && xc.envios[n.id]?.situacao !== 'enviado');
 }
 
+// 03/12 (Taís: "às vezes vou precisar mandar o lote todo de novo, às vezes uma nota só,
+// às vezes três"): a caixinha escolhe quais vão, mesmo as que já foram. Sem marca, o botão
+// manda as conferidas que ainda não foram, como antes.
+function notasMarcadasXc() {
+  return xc.notas.filter((n) => xc.marcadas.has(n.id) && situacaoXc(n).k === 'pronta');
+}
+
+document.addEventListener('change', (ev) => {
+  const m = ev.target.closest?.('[data-xc-marca]');
+  if (m) {
+    if (m.checked) xc.marcadas.add(m.dataset.xcMarca); else xc.marcadas.delete(m.dataset.xcMarca);
+    return renderListaXc();
+  }
+  if (ev.target.id === 'xc-marcar-todas') {
+    xc.marcadas = ev.target.checked
+      ? new Set(xc.notas.filter((n) => situacaoXc(n).k === 'pronta').map((n) => n.id))
+      : new Set();
+    renderListaXc();
+  }
+});
+
 $('#xc-enviar-questor').addEventListener('click', async () => {
   if (!estado.empresaId || !xc.competencia) return alerta('Escolha uma empresa e um mês.');
-  const alvo = paraOQuestor();
+  const marcadas = notasMarcadasXc();
+  const alvo = marcadas.length ? marcadas : paraOQuestor();
   if (alvo.length === 0) return alerta('Não há nota conferida deste mês para mandar ao Questor.');
   const mes = `${MESES[Number(xc.competencia.slice(5)) - 1] ?? xc.competencia.slice(5)} de ${xc.competencia.slice(0, 4)}`;
+  const deNovo = alvo.filter((n) => xc.envios[n.id]?.situacao === 'enviado');
   const ok = await confirmar({
     titulo: 'Enviar ao Questor',
     corpo: `<p class="dialogo-texto">Vou mandar <b>${alvo.length}</b> nota(s) 100% conferida(s) de ${esc(mes)} ao Questor, com a natureza completa.</p>
+      ${deNovo.length ? `<p class="dialogo-texto"><b>${deNovo.length}</b> delas já foram e vão de novo, com o que foi corrigido.
+      Se já estão no Questor, exclua lá antes de importar, para não ficarem em dobro.</p>` : ''}
       <p class="dialogo-texto">Depois a Alfa importa em <b>Arquivos › Questor › Syn › Importar Dados Fiscais</b>.
       Não importe o XML dessas notas no Questor, senão elas entram duas vezes.</p>`,
     ok: 'Enviar',
