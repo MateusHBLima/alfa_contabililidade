@@ -1312,6 +1312,21 @@ function faixaEstornos(lista, onde) {
   </div>`;
 }
 
+/* Fornecedor pessoa física (03/12, Taís): "quando o fornecedor é um CPF tem um imposto
+   que a gente precisa mandar pro outro setor". Aviso em cima, como o do estorno, com as
+   notas do período. O CPF aparece só em parte. */
+const ehCpf = (doc) => String(doc ?? '').replace(/\D/g, '').length === 11;
+const cpfParcial = (doc) => String(doc ?? '').replace(/\D/g, '').replace(/^\d{3}(\d{3})(\d{3})\d{2}$/, '***.$1.$2-**');
+function faixaCpf(lista, onde) {
+  if (!lista.length) return '';
+  return `<div class="faixa-cpf">
+    <b>👤 ${lista.length === 1 ? '1 nota de fornecedor PESSOA FÍSICA (CPF)' : `${lista.length} notas de fornecedor PESSOA FÍSICA (CPF)`}</b> ${onde} — tem o imposto da compra de pessoa física para o outro setor:
+    <ul>${lista.map((n) => `<li>NF <b>${esc(n.numero)}</b>${n.serie ? `/${esc(n.serie)}` : ''} · ${esc(dataCurta(n.dh_emi))} ·
+      ${esc(n.emit_nome ?? '')} <span class="tiny">CPF ${esc(cpfParcial(n.emit_cnpj))}</span> · <b>R$ ${moeda(n.valor_total)}</b>
+      <button type="button" class="btn sm" data-ver-estorno="${esc(n.id)}">Ver nota</button></li>`).join('')}</ul>
+  </div>`;
+}
+
 /* ---- Vieram prontas (15/10, reunião) ----
    "Que se eu já tratei aquele produto 10 vezes ele não precisa mais me aparecer (...)
    as que ela já tratou automático ficam lá embaixo, mas que eu consiga abrir e já ver
@@ -1612,6 +1627,9 @@ function desenharNotas() {
   const estornos = noPeriodo.filter((n) => Number(n.estorno) === 1 && !n.cancelada_em);
   $('#estornos-notas').classList.toggle('hidden', estornos.length === 0);
   $('#estornos-notas').innerHTML = faixaEstornos(estornos, periodo ? 'neste período' : 'nesta empresa');
+  const deCpf = noPeriodo.filter((n) => ehCpf(n.emit_cnpj) && !n.cancelada_em);
+  $('#cpf-notas').classList.toggle('hidden', deCpf.length === 0);
+  $('#cpf-notas').innerHTML = faixaCpf(deCpf, periodo ? 'neste período' : 'nesta empresa');
   const imp = estado.importacoes.find((i) => i.id === estado.importacaoId);
   const lotesDaImportacao = imp ? new Set(imp.lotes) : null;
   const visiveis = noPeriodo.filter((n) => {
@@ -2105,6 +2123,9 @@ function renderItens() {
     (Number(n.nota.estorno) === 1 && !cancelada
       ? `<div class="faixa-estorno"><b>↩ Nota de ESTORNO</b> — veio como ENTRADA (tipo de operação 0) emitida por ${esc(n.nota.emit_nome ?? n.nota.emit_cnpj)}.
            Para a empresa é uma SAÍDA: não soma nas entradas, nos relatórios nem no XML corrigido. <b>Lançar manualmente nas saídas.</b></div>`
+      : '') +
+    (ehCpf(n.nota.emit_cnpj) && !cancelada
+      ? `<div class="faixa-cpf"><b>👤 Fornecedor PESSOA FÍSICA (CPF ${esc(cpfParcial(n.nota.emit_cnpj))})</b> — tem o imposto da compra de pessoa física para o outro setor.</div>`
       : '') +
     (cancelada
       ? `<div class="faixa critico"><b>⊘ Nota cancelada</b> — vale zero: fica fora das somas, dos relatórios e do XML corrigido.
@@ -6387,6 +6408,41 @@ $('#ap-itc')?.addEventListener('click', async () => {
   $('#ap-itc').disabled = false;
   desenharApuracao();
   if (erros && !parou) alerta(`${erros} nota(s) não calcularam no ITC. Passe o mouse no aviso da linha para ver o motivo.`);
+});
+
+/*
+ * Tabela do ITC (02/12, Taís: "o valor do imposto fechou, mas eu precisaria da tabelinha
+ * também" para mandar ao cliente). Abre uma folha com o cálculo de cada item das notas
+ * calculadas, para imprimir ou salvar em PDF. Nada é gravado.
+ */
+$('#ap-itc-tabela')?.addEventListener('click', () => {
+  const r = ap.ultimo;
+  const feitas = (r?.notas ?? []).filter((n) => ap.itc[n.notaId]?.total);
+  if (!feitas.length) return alerta('Calcule no ITC antes: marque as notas que ficam e clique em "Calcular no ITC".');
+  const empresa = estado.empresas?.find?.((e) => e.id === estado.empresaId)?.razao_social ?? '';
+  const mes = ap.competencia ? `${MESES[Number(ap.competencia.slice(5)) - 1] ?? ap.competencia.slice(5)} de ${ap.competencia.slice(0, 4)}` : '';
+  const pct = (v) => `${String(v).replace('.', ',')}%`;
+  const blocos = feitas.map((n) => {
+    const x = ap.itc[n.notaId];
+    return `<h2>NF ${esc(n.numero)} · ${esc(dataCurta(n.emissao))} · ${esc(n.fornecedor ?? '')}${n.uf ? ` (${esc(n.uf)})` : ''}</h2>
+      <table><thead><tr><th>Item</th><th>Descrição</th><th>Alíq. inter.</th><th>Base ICMS</th><th>ICMS próprio</th><th>IPI</th><th>Base DIFAL</th><th>DIFAL</th><th>FCP</th><th>Total</th></tr></thead>
+      <tbody>${x.itens.map((i) => `<tr><td>${i.nItem}</td><td>${esc(i.descricao)}</td><td class="n">${pct(i.aliquota)}</td><td class="n">${moeda(i.baseIcms)}</td><td class="n">${moeda(i.icmsProprio)}</td><td class="n">${moeda(i.ipi)}</td><td class="n">${moeda(i.baseDifal)}</td><td class="n">${moeda(i.difal)}</td><td class="n">${moeda(i.fcp)}</td><td class="n"><b>${moeda(i.total)}</b></td></tr>`).join('')}</tbody>
+      <tfoot><tr><th colspan="7">Total da nota</th><th class="n">${moeda(x.total.difal)}</th><th class="n">${moeda(x.total.fcp)}</th><th class="n">${moeda(x.total.total)}</th></tr></tfoot></table>`;
+  }).join('');
+  const total = Math.round(feitas.reduce((s, n) => s + ap.itc[n.notaId].total.total, 0) * 100) / 100;
+  const w = window.open('', '_blank');
+  if (!w) return alerta('O navegador bloqueou a janela. Libere as janelas deste site e clique de novo.');
+  w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>DIFAL ${esc(empresa)} ${esc(mes)}</title>
+    <style>body{font:12px/1.4 Arial,sans-serif;color:#111;margin:24px}h1{font-size:16px;margin:0 0 4px}h2{font-size:13px;margin:18px 0 6px}
+    .sub{color:#555;margin-bottom:10px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:4px 6px;text-align:left}
+    th{background:#f1f5f9}.n{text-align:right;white-space:nowrap}.tot{margin-top:18px;font-size:14px}@media print{button{display:none}}</style></head><body>
+    <button onclick="print()" style="float:right">Imprimir / salvar PDF</button>
+    <h1>Cálculo do DIFAL — ${esc(empresa)}</h1>
+    <div class="sub">${esc(mes)} · alíquota interna ${pct(ap.itc[feitas[0].notaId].aliquotaInterna)} · calculado no simulador do ITC</div>
+    ${blocos}
+    <div class="tot">Total do DIFAL a recolher (${feitas.length} nota${feitas.length === 1 ? '' : 's'}): <b>R$ ${moeda(total)}</b></div>
+    </body></html>`);
+  w.document.close();
 });
 
 function mostrarPdfApuracao(notaId) {

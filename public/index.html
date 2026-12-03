@@ -274,6 +274,7 @@
 
         <div class="pendencias hidden" id="painel-pendencias"></div>
         <div id="estornos-notas" class="hidden"></div>
+        <div id="cpf-notas" class="hidden"></div>
         <div class="kpis" id="kpis-notas"></div>
 
         <div class="card">
@@ -627,6 +628,8 @@
             <label class="tiny ap-itc hidden" for="ap-interna" title="Alíquota interna do produto em SC usada no simulador do ITC">Alíquota interna
               <input type="number" id="ap-interna" value="17" min="1" max="40" step="0.01" style="width:58px;font-size:12px">%</label>
             <button class="btn sm ap-itc hidden" id="ap-itc" title="Passa cada item das notas que ficam no simulador do ITCNET e traz o DIFAL">Calcular no ITC</button>
+            <button class="btn sm ap-itc hidden" id="ap-itc-tabela" title="O cálculo do ITC item por item, para salvar em PDF e mandar ao cliente">🖨 Tabela do ITC</button>
+            <a class="btn sm ap-itc hidden" id="ap-dare" href="https://www.sef.sc.gov.br/servicos/emitir-documento-de-arrecadacao-de-receitas-estaduais-dare" target="_blank" rel="noopener" title="Emitir a guia (DARE) no site da SEF/SC">DARE SC ↗</a>
             <div class="sep"></div>
             <button class="btn sm primary" id="ap-relatorio" title="Folha de resumo com as notas que ficam e, depois, o PDF de cada uma. Salve como PDF e mande ao cliente.">⇩ Relatório para o cliente (PDF)</button>
           </div>
