@@ -6539,10 +6539,12 @@ $('#ap-itc-tabela')?.addEventListener('click', () => {
   const pct = (v) => `${String(v).replace('.', ',')}%`;
   const blocos = feitas.map((n) => {
     const x = ap.itc[n.notaId];
+    // 04/12 (Taís): o total da nota também nas colunas de base, ICMS próprio, IPI e base do DIFAL.
+    const somaItc = (k) => Math.round(x.itens.reduce((s, i) => s + Number(i[k] ?? 0), 0) * 100) / 100;
     return `<h2>NF ${esc(n.numero)} · ${esc(dataCurta(n.emissao))} · ${esc(n.fornecedor ?? '')}${n.uf ? ` (${esc(n.uf)})` : ''}</h2>
       <table><thead><tr><th>Item</th><th>Descrição</th><th>Alíq. inter.</th><th>Base ICMS</th><th>ICMS próprio</th><th>IPI</th><th>Base DIFAL</th><th>DIFAL</th><th>FCP</th><th>Total</th></tr></thead>
       <tbody>${x.itens.map((i) => `<tr><td>${i.nItem}</td><td>${esc(i.descricao)}</td><td class="n">${pct(i.aliquota)}</td><td class="n">${moeda(i.baseIcms)}</td><td class="n">${moeda(i.icmsProprio)}</td><td class="n">${moeda(i.ipi)}</td><td class="n">${moeda(i.baseDifal)}</td><td class="n">${moeda(i.difal)}</td><td class="n">${moeda(i.fcp)}</td><td class="n"><b>${moeda(i.total)}</b></td></tr>`).join('')}</tbody>
-      <tfoot><tr><th colspan="7">Total da nota</th><th class="n">${moeda(x.total.difal)}</th><th class="n">${moeda(x.total.fcp)}</th><th class="n">${moeda(x.total.total)}</th></tr></tfoot></table>`;
+      <tfoot><tr><th colspan="3">Total da nota</th><th class="n">${moeda(somaItc('baseIcms'))}</th><th class="n">${moeda(somaItc('icmsProprio'))}</th><th class="n">${moeda(somaItc('ipi'))}</th><th class="n">${moeda(somaItc('baseDifal'))}</th><th class="n">${moeda(x.total.difal)}</th><th class="n">${moeda(x.total.fcp)}</th><th class="n">${moeda(x.total.total)}</th></tr></tfoot></table>`;
   }).join('');
   const total = Math.round(feitas.reduce((s, n) => s + ap.itc[n.notaId].total.total, 0) * 100) / 100;
   const w = window.open('', '_blank');

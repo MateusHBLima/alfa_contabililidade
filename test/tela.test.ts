@@ -929,3 +929,11 @@ describe('tela: 03/12 — escolher quais notas vão ao Questor', () => {
     expect(APP).toContain("closest('tr[data-rel-natureza]')");
   });
 });
+
+describe('tela: 04/12 — tabela do ITC com o total de todas as colunas', () => {
+  it('o rodapé soma base ICMS, ICMS próprio, IPI e base do DIFAL, além do DIFAL', () => {
+    const corpo = APP.slice(APP.indexOf("$('#ap-itc-tabela')"), APP.indexOf('function mostrarPdfApuracao('));
+    expect(corpo).toContain("<th colspan=\"3\">Total da nota</th>");
+    for (const k of ['baseIcms', 'icmsProprio', 'ipi', 'baseDifal']) expect(corpo).toContain(`somaItc('${k}')`);
+  });
+});
