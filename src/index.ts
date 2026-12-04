@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { Repo, ForaDoEscopo, ComplementoInvalido, type ContextoRequisicao, type ConflitoCfop } from './db/repo';
 import { finalidadeDoXml, notaDeJurosEMulta } from './nfe/juros-multa';
-import { montarRelatorioNaturezas } from './relatorios/naturezas';
+import { montarRelatorioNaturezas, naturezasDasLinhas } from './relatorios/naturezas';
 import { comExtensoesAprendidas } from './questor/extensao-produto';
 import { formaDaNatureza, parDaForma, padroesParaForma } from './questor/forma-pagamento';
 import { Auditoria } from './db/auditoria';
@@ -3338,7 +3338,7 @@ app.get('/api/notas/:id', async (c) => {
   const formaPagamento = naturezas.length ? ((await repo.obterEmpresa(r.nota.empresa_id))?.forma_pagamento ?? null) : null;
   // 03/12: a extensão lembrada do produto aparece onde a linha não tem uma escolhida.
   const itensComExtensao = naturezas.length
-    ? comExtensoesAprendidas(itens, await repo.extensoesAprendidas(r.nota.empresa_id, r.nota.emit_cnpj), naturezas, formaPagamento)
+    ? comExtensoesAprendidas(itens, await repo.extensoesAprendidas(r.nota.empresa_id, r.nota.emit_cnpj, r.nota.competencia), naturezas, formaPagamento)
     : itens;
 
   return c.json({ nota: r.nota, itens: itensComExtensao, resumo, totaisCfop, naturezas, formaPagamento });
@@ -3421,7 +3421,7 @@ app.post('/api/notas/:id/aplicar-complemento', async (c) => {
   }
   const lista = await repo.naturezasDaEmpresa(r.nota.empresa_id);
   const forma = (await repo.obterEmpresa(r.nota.empresa_id))?.forma_pagamento ?? null;
-  const linhas = comExtensoesAprendidas(r.itens as any[], await repo.extensoesAprendidas(r.nota.empresa_id, r.nota.emit_cnpj), lista, forma);
+  const linhas = comExtensoesAprendidas(r.itens as any[], await repo.extensoesAprendidas(r.nota.empresa_id, r.nota.emit_cnpj, r.nota.competencia), lista, forma);
   const quais = itens ? new Set(itens) : null;
   const nomeForma = alvo === 'vista' ? 'à vista' : 'a prazo';
   let aplicados = 0;
@@ -3456,6 +3456,37 @@ app.post('/api/notas/:id/aplicar-complemento', async (c) => {
     aplicados++;
   }
   return c.json({ ok: true, aplicados, iguais, semForma, pulados });
+});
+
+/**
+ * Troca a extensão de todas as notas do mês numa natureza (04/12, Taís: "tem como tu fazer
+ * tipo um utilitário que eu consiga trocar as extensões tudo de uma vez só do mês?").
+ * Pega os itens que hoje vão ao Questor como `cfop`.`de` (escolhida, lembrada ou padrão,
+ * igual ao relatório por natureza) e põe `para`. Canceladas e estornos ficam de fora.
+ * Não ensina o produto. Nota que já foi ao Questor precisa ir de novo.
+ */
+app.post('/api/empresas/:id/trocar-extensao', async (c) => {
+  exigir(c.get('sessao'), 'notas.complemento');
+  const { competencia, cfop, de, para } = z.object({
+    competencia: z.string().regex(/^\d{4}-\d{2}$/),
+    cfop: z.string().regex(/^[123]\d{3}$/),
+    de: z.string().regex(/^\d{3}$/),
+    para: z.string().regex(/^\d{3}$/),
+  }).parse(await c.req.json());
+  if (de === para) return c.json({ erro: 'escolha uma extensão diferente da atual' }, 400);
+  const repo = c.get('repo');
+  const empresaId = c.req.param('id');
+  const empresa = await repo.obterEmpresa(empresaId);
+  if (!empresa) return c.json({ erro: 'empresa não encontrada' }, 404);
+  const lista = await repo.naturezasDaEmpresa(empresaId);
+  if (!lista.some((n) => n.cfop === cfop && n.complemento === para)) {
+    return c.json({ erro: `o CFOP ${cfop} não tem a extensão ${para} nesta empresa` }, 400);
+  }
+  const linhas = await repo.relatorioAnalitico(empresaId, competencia, cfop);
+  const naturezas = naturezasDasLinhas(linhas, lista, await repo.extensoesDaEmpresa(empresaId), empresa.forma_pagamento ?? null);
+  const alvo = linhas.filter((_, k) => naturezas[k] === `${cfop}${de}`);
+  const trocados = await repo.trocarComplementoEmLote(empresaId, cfop, alvo.map((l) => ({ id: String(l.item_id), antes: l.complemento ?? null })), para);
+  return c.json({ ok: true, trocados, notas: new Set(alvo.map((l) => l.nota_id)).size });
 });
 
 /**
@@ -3938,7 +3969,7 @@ async function arquivoQuestorDaNota(c: any, notaId: string): Promise<
   if (!obj) return { resposta: c.json({ erro: 'XML original não encontrado no arquivo' }, 500) };
   const naturezas = await repo.naturezasDaEmpresa(empresa.id);
   // 03/12: item sem extensão escolhida vai com a lembrada do produto, se houver.
-  const itens = comExtensoesAprendidas(r.itens, await repo.extensoesAprendidas(empresa.id, r.nota.emit_cnpj), naturezas, empresa.forma_pagamento);
+  const itens = comExtensoesAprendidas(r.itens, await repo.extensoesAprendidas(empresa.id, r.nota.emit_cnpj, r.nota.competencia), naturezas, empresa.forma_pagamento);
   const m = notaParaEntrada(r.nota, itens, await obj.text(), naturezas, empresa.cnpj);
   if (!m.ok) return { resposta: c.json({ erro: `não dá para mandar ao Questor: ${m.erro}` }, 422) };
   const arquivo = montarEntradas200([m.entrada], await repo.regrasIcms(grupoIcms(empresa.regime)));

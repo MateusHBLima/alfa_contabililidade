@@ -937,3 +937,19 @@ describe('tela: 04/12 — tabela do ITC com o total de todas as colunas', () => 
     for (const k of ['baseIcms', 'icmsProprio', 'ipi', 'baseDifal']) expect(corpo).toContain(`somaItc('${k}')`);
   });
 });
+
+describe('tela: 04/12 — trocar a extensão de todas as notas do mês numa natureza', () => {
+  it('a caixa aparece nas notas da natureza, só com a permissão, e o botão chama a rota', () => {
+    const caixa = APP.slice(APP.indexOf('function caixaTrocaExtensao('), APP.indexOf('async function trocarExtensaoDoMes('));
+    expect(APP).toContain('${caixaTrocaExtensao(l)}');
+    expect(caixa).toContain("pode('notas.complemento')");
+    expect(caixa).toContain('data-troca-para');
+    expect(caixa).toContain('data-trocar-ext=');
+    expect(caixa).toContain('tire o filtro de emissão');
+    expect(APP).toContain('/trocar-extensao`');
+    expect(APP).toContain("closest('button[data-trocar-ext]')");
+    // Escolher no select não fecha a lista.
+    expect(APP).toContain("if (ev.target.closest('.rel-troca')) return;");
+    expect(readFileSync(new URL('../public/estilo.css', import.meta.url), 'utf8')).toContain('.rel-troca{');
+  });
+});

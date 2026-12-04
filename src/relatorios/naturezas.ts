@@ -23,19 +23,46 @@ const centavos = (v: number) => Math.round(v * 100) / 100;
 export const naturezaFormatada = (n: string) =>
   /^\d{7}$/.test(n) ? `${n[0]}.${n.slice(1, 4)}.${n.slice(4)}` : /^\d{4}$/.test(n) ? `${n[0]}.${n.slice(1)}` : n;
 
+type Aprendidas = Map<string, Map<string, { complemento: string; desde: string }>>;
+
+/**
+ * A natureza de cada linha do analítico, a mesma que vai no arquivo do Questor: a extensão
+ * escolhida na linha, a lembrada do produto (do mês em que foi escolhida em diante) ou o
+ * padrão do CFOP. `1556008`, `1917`, `1556 (sem extensão)` ou `(sem CFOP)`.
+ */
+export function naturezasDasLinhas(linhas: any[], lista: Natureza[], aprendidasPorFornecedor: Aprendidas, forma: Forma | null | undefined): string[] {
+  const cache = new Map<string, Map<string, string>>();
+  const lembradas = (cnpj: string, competencia: string) => {
+    const k = `${cnpj}|${competencia}`;
+    let m = cache.get(k);
+    if (!m) {
+      m = new Map([...(aprendidasPorFornecedor.get(cnpj) ?? new Map()).entries()]
+        .filter(([, v]) => !competencia || !v.desde || v.desde <= competencia)
+        .map(([chave, v]) => [chave, v.complemento]));
+      cache.set(k, m);
+    }
+    return m;
+  };
+  return linhas.map((l) => {
+    const cfop = String(l.cfop_novo ?? '').trim();
+    const [item] = comExtensoesAprendidas([l], lembradas(String(l.emit_cnpj ?? ''), String(l.competencia ?? '')), lista, forma);
+    return !cfop ? '(sem CFOP)' : naturezaDoItem(cfop, item!.complemento, lista) ?? `${cfop} (sem extensão)`;
+  });
+}
+
 export function montarRelatorioNaturezas(
   linhas: any[],
   lista: Natureza[],
-  aprendidasPorFornecedor: Map<string, Map<string, string>>,
+  aprendidasPorFornecedor: Aprendidas,
   forma: Forma | null | undefined,
   regras: Map<string, RegraIcms>,
-): { linhas: (LinhaCfop & { naturezaCodigo: string; notasLista: NotaDaNatureza[] })[]; totais: TotaisCfop } {
+): { linhas: (LinhaCfop & { naturezaCodigo: string; notasLista: NotaDaNatureza[]; opcoes: { complemento: string; descricao: string | null }[] })[]; totais: TotaisCfop } {
   const notasPorNatureza = new Map<string, Map<string, NotaDaNatureza>>();
+  const naturezas = naturezasDasLinhas(linhas, lista, aprendidasPorFornecedor, forma);
   const cfopDaNatureza = new Map<string, string>();
-  const brutas = linhas.map((l) => {
+  const brutas = linhas.map((l, i) => {
     const cfop = String(l.cfop_novo ?? '').trim();
-    const [item] = comExtensoesAprendidas([l], aprendidasPorFornecedor.get(String(l.emit_cnpj ?? '')) ?? new Map(), lista, forma);
-    const natureza = !cfop ? '(sem CFOP)' : naturezaDoItem(cfop, item!.complemento, lista) ?? `${cfop} (sem extensão)`;
+    const natureza = naturezas[i]!;
     cfopDaNatureza.set(natureza, cfop);
     const vc = Number(l.valor_contabil ?? l.valor_total ?? 0);
     const porNota = notasPorNatureza.get(natureza) ?? new Map<string, NotaDaNatureza>();
@@ -61,7 +88,9 @@ export function montarRelatorioNaturezas(
       : { ...l, regra, outras: 0 };
     const notasLista = [...(notasPorNatureza.get(l.cfop)?.values() ?? [])]
       .sort((a, b) => String(a.emissao ?? '').localeCompare(String(b.emissao ?? '')) || String(a.numero ?? '').localeCompare(String(b.numero ?? ''), undefined, { numeric: true }));
-    return { ...comRegra, naturezaCodigo: l.cfop, cfop: naturezaFormatada(l.cfop), natureza: descricao(l.cfop), notasLista };
+    // 04/12: as outras extensões do mesmo CFOP, para trocar a natureza no mês inteiro.
+    const opcoes = lista.filter((n) => n.cfop === cfopDaNatureza.get(l.cfop)).map((n) => ({ complemento: n.complemento, descricao: n.descricao }));
+    return { ...comRegra, naturezaCodigo: l.cfop, cfop: naturezaFormatada(l.cfop), natureza: descricao(l.cfop), notasLista, opcoes };
   });
   const soma = (k: 'baseIcms' | 'icms' | 'outras') => centavos(linhasN.reduce((t, l) => t + Number(l[k] ?? 0), 0));
   return { linhas: linhasN, totais: { ...base.totais, baseIcms: soma('baseIcms'), icms: soma('icms'), outras: soma('outras') } };
