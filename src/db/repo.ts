@@ -1159,6 +1159,37 @@ export class Repo {
     ]);
   }
 
+  /**
+   * Troca a extensão de vários itens de uma vez (04/12, Taís: "trocar as extensões tudo de
+   * uma vez só do mês"). Não ensina o produto: é acerto do mês, não escolha nova. Só mexe
+   * em item desta empresa que ainda está no CFOP. Devolve quantos itens mudaram.
+   */
+  async trocarComplementoEmLote(empresaId: string, cfop: string, itens: { id: string; antes: string | null }[], para: string): Promise<number> {
+    this.exigirEmpresa(empresaId);
+    const existe = await this.db
+      .prepare('SELECT 1 FROM naturezas_empresa WHERE tenant_id = ? AND empresa_id = ? AND cfop = ? AND complemento = ?')
+      .bind(this.tenant, empresaId, cfop, para)
+      .first();
+    if (!existe) throw new ComplementoInvalido(`O complemento ${para} não está na lista desta empresa para o CFOP ${cfop}.`);
+    const comandos = itens.map((i) => this.db
+      .prepare(
+        `UPDATE itens SET complemento = ?, complemento_origem = 'manual'
+          WHERE tenant_id = ? AND id = ? AND TRIM(cfop_novo) = ?
+            AND nota_id IN (SELECT id FROM notas WHERE tenant_id = ? AND empresa_id = ?)`,
+      )
+      .bind(para, this.tenant, i.id, cfop, this.tenant, empresaId));
+    const mudaram = new Set<string>();
+    for (let k = 0; k < comandos.length; k += 100) {
+      const r = await this.db.batch(comandos.slice(k, k + 100));
+      r.forEach((x, j) => { if (Number(x.meta?.changes ?? 0) > 0) mudaram.add(itens[k + j]!.id); });
+    }
+    await this.aud.registrarLote(itens.filter((i) => mudaram.has(i.id) && (i.antes ?? null) !== para).map((i) => this.evento({
+      acao: 'alterar', entidade: 'item_nota', entidadeId: i.id,
+      campo: 'complemento', valorAntes: i.antes ?? null, valorDepois: para, origem: 'manual',
+    })));
+    return mudaram.size;
+  }
+
   /** Guarda (ou esquece, com vazio) a extensão do produto para o CFOP. Fica na trilha. */
   private async lembrarExtensao(item: any, cfop: string, valor: string): Promise<void> {
     const cod = codProduto(item.c_prod);
@@ -1259,30 +1290,42 @@ export class Repo {
     return comandos.length;
   }
 
-  /** Todas as extensões lembradas da empresa, por fornecedor (relatório por natureza, 03/12). */
-  async extensoesDaEmpresa(empresaId: string): Promise<Map<string, Map<string, string>>> {
+  /**
+   * Todas as extensões lembradas da empresa, por fornecedor (relatório por natureza, 03/12),
+   * com o mês em que cada uma foi escolhida (`desde`, AAAA-MM): só vale dali em diante.
+   */
+  async extensoesDaEmpresa(empresaId: string): Promise<Map<string, Map<string, { complemento: string; desde: string }>>> {
     this.exigirEmpresa(empresaId);
     const { results } = await this.db
-      .prepare('SELECT emit_cnpj, c_prod, cfop, complemento FROM extensoes_produto WHERE tenant_id = ? AND empresa_id = ?')
+      .prepare('SELECT emit_cnpj, c_prod, cfop, complemento, definido_em FROM extensoes_produto WHERE tenant_id = ? AND empresa_id = ?')
       .bind(this.tenant, empresaId)
       .all<any>();
-    const porFornecedor = new Map<string, Map<string, string>>();
+    const porFornecedor = new Map<string, Map<string, { complemento: string; desde: string }>>();
     for (const r of results) {
-      const m = porFornecedor.get(r.emit_cnpj) ?? new Map<string, string>();
-      m.set(chaveExtensao(r.c_prod, r.cfop), String(r.complemento));
+      const m = porFornecedor.get(r.emit_cnpj) ?? new Map<string, { complemento: string; desde: string }>();
+      m.set(chaveExtensao(r.c_prod, r.cfop), { complemento: String(r.complemento), desde: String(r.definido_em ?? '').slice(0, 7) });
       porFornecedor.set(r.emit_cnpj, m);
     }
     return porFornecedor;
   }
 
-  /** As extensões lembradas dos produtos deste fornecedor na empresa: `COD|CFOP` → extensão. */
-  async extensoesAprendidas(empresaId: string, emitCnpj: string | null | undefined): Promise<Map<string, string>> {
+  /**
+   * As extensões lembradas dos produtos deste fornecedor na empresa: `COD|CFOP` → extensão.
+   * 04/12 (Taís: "preciso voltar no novembro e tirar o 1556.010"): a lembrada só vale para
+   * nota do mês em que foi escolhida em diante (`competencia` da nota); mês anterior fica
+   * com o padrão do CFOP.
+   */
+  async extensoesAprendidas(empresaId: string, emitCnpj: string | null | undefined, competencia?: string | null): Promise<Map<string, string>> {
     this.exigirEmpresa(empresaId);
     const cnpj = String(emitCnpj ?? '').trim();
     if (!cnpj) return new Map();
+    const mes = /^\d{4}-\d{2}$/.test(String(competencia ?? '')) ? String(competencia) : null;
     const { results } = await this.db
-      .prepare('SELECT c_prod, cfop, complemento FROM extensoes_produto WHERE tenant_id = ? AND empresa_id = ? AND emit_cnpj = ?')
-      .bind(this.tenant, empresaId, cnpj)
+      .prepare(
+        `SELECT c_prod, cfop, complemento FROM extensoes_produto
+          WHERE tenant_id = ? AND empresa_id = ? AND emit_cnpj = ? AND (? IS NULL OR substr(definido_em, 1, 7) <= ?)`,
+      )
+      .bind(this.tenant, empresaId, cnpj, mes, mes)
       .all<any>();
     return new Map(results.map((r) => [chaveExtensao(r.c_prod, r.cfop), String(r.complemento)]));
   }

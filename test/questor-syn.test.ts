@@ -477,6 +477,13 @@ describe('rotas do Questor SYN', () => {
     expect((await req(`/api/itens/${item(a!, 1)}/complemento`, { method: 'PUT', body: JSON.stringify({ complemento: '010' }) })).status).toBe(200);
     expect(db.consultar('SELECT c_prod, cfop, complemento FROM extensoes_produto')).toEqual([{ c_prod: '7891', cfop: '1556', complemento: '010' }]);
 
+    // 04/12 (Taís, novembro com 010): a lembrada só vale do mês em que foi escolhida em
+    // diante. Escolhida em agosto, a nota de julho fica com o padrão.
+    db.consultar(`UPDATE extensoes_produto SET definido_em = '2026-08-03T12:00:00.000Z'`);
+    expect(await extDoArquivo(b!)).toEqual(['1556008', '1102002', '1403002']);
+    // Escolhida no mês da nota, vale.
+    db.consultar(`UPDATE extensoes_produto SET definido_em = '2026-07-20T12:00:00.000Z'`);
+
     // A segunda nota já vem com ela, na tela e no arquivo, sem ninguém escolher; o resto segue o padrão.
     let nt = (await (await req(`/api/notas/${b}`)).json()) as any;
     expect(nt.itens.find((i: any) => i.n_item === 1)).toMatchObject({ complemento: '010', complemento_origem: 'produto' });
@@ -503,6 +510,7 @@ describe('rotas do Questor SYN', () => {
     expect((db.consultar(`SELECT valor_depois FROM auditoria WHERE campo = 'extensao_produto' ORDER BY id`) as any[]).length).toBe(3);
 
     // Trocou o CFOP e voltou: a lembrada do 1556 continua valendo.
+    db.consultar(`UPDATE extensoes_produto SET definido_em = '2026-07-20T12:00:00.000Z'`);
     db.consultar(`UPDATE itens SET cfop_novo = '1102', complemento = NULL, complemento_origem = NULL WHERE id = '${item(b!, 1)}'`);
     expect((await extDoArquivo(b!))[0]).toBe('1102002');
     db.consultar(`UPDATE itens SET cfop_novo = '1556' WHERE id = '${item(b!, 1)}'`);
@@ -561,6 +569,59 @@ describe('rotas do Questor SYN', () => {
     const csv = await (await req(`/api/empresas/${empresaId}/relatorios/naturezas?competencia=${comp}&formato=csv`)).text();
     expect(csv).toContain('Natureza (Questor)');
     expect(csv).toContain('1.556.006');
+  });
+
+  it('04/12: troca a extensão de todas as notas do mês numa natureza, sem mexer na lembrada', async () => {
+    await req(`/api/empresas/${empresaId}/naturezas`, {
+      method: 'PUT', body: JSON.stringify({ naturezas: [
+        { cfop: '1556', complemento: '006', descricao: 'Outra' },
+        { cfop: '1556', complemento: '008', descricao: 'Uso e consumo a prazo', padrao: true },
+        { cfop: '1556', complemento: '010', descricao: 'Limpeza a prazo' },
+        { cfop: '1102', complemento: '002', padrao: true }, { cfop: '1403', complemento: '002', padrao: true },
+      ] }),
+    });
+    const CHAVE = '42260783646984003044550010005047671000722978';
+    const segunda = XML.replaceAll(CHAVE, CHAVE.slice(0, 42) + '91').replace('<nNF>504767</nNF>', '<nNF>504791</nNF>');
+    await importarArquivos(repo, r2 as any, empresaId, [{ nome: 'n2.xml', conteudo: segunda }]);
+    db.consultar(`UPDATE itens SET cfop_novo = CASE WHEN n_item = 1 THEN '1556' WHEN n_item = 2 THEN '1102' ELSE '1403' END`);
+    const [a] = (db.consultar('SELECT id FROM notas ORDER BY numero') as any[]).map((n) => n.id as string);
+    const item = (nota: string, n: number) => (db.consultar(`SELECT id FROM itens WHERE nota_id = '${nota}' AND n_item = ${n}`) as any[])[0].id as string;
+    const comp = (db.consultar(`SELECT competencia FROM notas WHERE id = '${a}'`) as any[])[0].competencia as string;
+    const nat = async () => (await (await req(`/api/empresas/${empresaId}/relatorios/naturezas?competencia=${comp}`)).json()) as any;
+    const trocar = (corpo: object) => req(`/api/empresas/${empresaId}/trocar-extensao`, { method: 'POST', body: JSON.stringify(corpo) });
+
+    // 010 escolhida na primeira nota; a segunda pega pela lembrada do produto.
+    await req(`/api/itens/${item(a!, 1)}/complemento`, { method: 'PUT', body: JSON.stringify({ complemento: '010' }) });
+    db.consultar(`UPDATE extensoes_produto SET definido_em = '${comp}-01T12:00:00.000Z'`);
+    let r = await nat();
+    const l010 = r.linhas.find((l: any) => l.cfop === '1.556.010');
+    expect(l010).toMatchObject({ itens: 2 });
+    expect(l010.notasLista).toHaveLength(2);
+    expect(l010.opcoes.map((o: any) => o.complemento)).toEqual(['006', '008', '010']);
+
+    // Erros: extensão que o CFOP não tem, a mesma, mês inválido.
+    expect((await trocar({ competencia: comp, cfop: '1556', de: '010', para: '005' })).status).toBe(400);
+    expect((await trocar({ competencia: comp, cfop: '1556', de: '010', para: '010' })).status).toBe(400);
+    expect((await trocar({ competencia: '2026', cfop: '1556', de: '010', para: '008' })).status).toBe(400);
+
+    // Troca as duas de uma vez para 008.
+    const t = (await (await trocar({ competencia: comp, cfop: '1556', de: '010', para: '008' })).json()) as any;
+    expect(t).toMatchObject({ ok: true, trocados: 2, notas: 2 });
+    r = await nat();
+    expect(r.linhas.map((l: any) => [l.cfop, l.itens])).toEqual([['1.102.002', 2], ['1.403.002', 2], ['1.556.008', 2]]);
+    expect(db.consultar(`SELECT complemento, complemento_origem FROM itens WHERE n_item = 1 ORDER BY id`)).toEqual([
+      { complemento: '008', complemento_origem: 'manual' }, { complemento: '008', complemento_origem: 'manual' },
+    ]);
+    // A lembrada do produto continua 010 (vale para os meses seguintes); os outros CFOPs não mudam.
+    expect(db.consultar('SELECT complemento FROM extensoes_produto')).toEqual([{ complemento: '010' }]);
+    expect(db.consultar(`SELECT complemento FROM itens WHERE n_item <> 1`)).toEqual([{ complemento: null }, { complemento: null }, { complemento: null }, { complemento: null }]);
+    expect((db.consultar(`SELECT valor_antes, valor_depois FROM auditoria WHERE campo = 'complemento' AND valor_depois = '008'`) as any[]).length).toBe(2);
+    // Nada mais na 010: trocar de novo não mexe em nada.
+    expect(((await (await trocar({ competencia: comp, cfop: '1556', de: '010', para: '008' })).json()) as any).trocados).toBe(0);
+
+    // Sem a permissão de extensão, não troca.
+    db.consultar(`DELETE FROM papel_permissoes WHERE permissao = 'notas.complemento'`);
+    expect((await trocar({ competencia: comp, cfop: '1556', de: '008', para: '006' })).status).toBe(403);
   });
 
   it('sem a permissão, nada das rotas do Questor', async () => {

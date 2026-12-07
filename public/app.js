@@ -5002,6 +5002,9 @@ $('#rel-busca').addEventListener('input', (e) => {
 $('#tbl-relatorio').addEventListener('click', async (ev) => {
   const abrir = ev.target.closest('button[data-abrir-nota-rel]');
   if (abrir) return abrirNotaDoRelatorio(abrir.dataset.abrirNotaRel, null, abrir);
+  const trocarExt = ev.target.closest('button[data-trocar-ext]');
+  if (trocarExt) return trocarExtensaoDoMes(trocarExt);
+  if (ev.target.closest('.rel-troca')) return;
   const abrirItem = ev.target.closest('[data-abrir-item]');
   if (abrirItem) {
     ev.stopPropagation(); // o clique geral abriria sem lembrar do relatório
@@ -5077,6 +5080,7 @@ function abrirNotasDaNatureza(linha) {
   sub.innerHTML = `<td colspan="12"><div class="rel-notas-caixa">
     <div class="rel-notas-topo"><b>${notas.length} nota(s) na natureza ${esc(l.cfop)}</b>
       <span class="tiny">o valor é só dos itens desta natureza em cada nota</span></div>
+    ${caixaTrocaExtensao(l)}
     <table><thead><tr><th>Emissão</th><th>Número</th><th>Fornecedor</th><th class="num">Valor contábil</th><th></th></tr></thead>
     <tbody>${notas.map((n) => `<tr><td class="tiny">${esc(dataCurta(n.emissao))}</td><td class="mono">${esc(n.numero ?? '—')}</td>
       <td>${esc(n.fornecedor ?? '')}</td><td class="num"><b>${moeda(n.valorContabil)}</b></td>
@@ -5085,6 +5089,50 @@ function abrirNotasDaNatureza(linha) {
     </table></div></td>`;
   linha.after(sub);
   pintarVistas(sub);
+}
+
+// 04/12, Taís: "um utilitário que eu consiga trocar as extensões tudo de uma vez só do mês".
+// Troca a extensão de todas as notas desta natureza no mês, só nos itens dela.
+function caixaTrocaExtensao(l) {
+  const codigo = String(l.naturezaCodigo ?? '');
+  if (!pode('notas.complemento') || !/^\d{7}$/.test(codigo)) return '';
+  const outras = (l.opcoes ?? []).filter((o) => o.complemento !== codigo.slice(4));
+  if (!outras.length) return '';
+  if (!/^\d{4}-\d{2}$/.test(rel.competencia || '')) return '<div class="rel-troca tiny">Para trocar a extensão de todas de uma vez, escolha um mês.</div>';
+  if (rel.de || rel.ate) return '<div class="rel-troca tiny">Para trocar a extensão de todas de uma vez, tire o filtro de emissão.</div>';
+  const c = codigo.slice(0, 4);
+  return `<div class="rel-troca">Trocar todas as notas desta natureza em ${esc(mesDaCompetencia(rel.competencia))} para
+    <select data-troca-para>${outras.map((o) => `<option value="${esc(o.complemento)}">${esc(`${c[0]}.${c.slice(1)}.${o.complemento}`)}${o.descricao ? ` · ${esc(o.descricao)}` : ''}</option>`).join('')}</select>
+    <button class="btn sm" data-trocar-ext="${esc(codigo)}">Trocar</button></div>`;
+}
+const mesDaCompetencia = (comp) => `${comp.slice(5, 7)}/${comp.slice(0, 4)}`;
+
+async function trocarExtensaoDoMes(botao) {
+  const codigo = botao.dataset.trocarExt;
+  const para = botao.closest('.rel-troca')?.querySelector('[data-troca-para]')?.value;
+  if (!para) return;
+  const l = (rel.ultimo?.linhas ?? []).find((x) => x.naturezaCodigo === codigo);
+  const cfop = codigo.slice(0, 4);
+  const nova = `${cfop[0]}.${cfop.slice(1)}.${para}`;
+  const mes = mesDaCompetencia(rel.competencia);
+  const ok = await confirmar({
+    titulo: 'Trocar a extensão no mês',
+    corpo: `<p class="dialogo-texto">As ${l?.notasLista?.length ?? 0} nota(s) de ${esc(mes)} que estão em <b>${esc(l?.cfop ?? codigo)}</b> passam para <b>${esc(nova)}</b>, só nos itens desta natureza.</p>
+      <p class="dialogo-texto tiny">Nota que já foi ao Questor precisa ser enviada de novo depois.</p>`,
+    ok: 'Trocar',
+  });
+  if (!ok) return;
+  botao.disabled = true;
+  try {
+    const r = await api(`/api/empresas/${estado.empresaId}/trocar-extensao`, {
+      method: 'POST', body: JSON.stringify({ competencia: rel.competencia, cfop, de: codigo.slice(4), para }),
+    });
+    await carregarRelatorio();
+    avisar(`${r.trocados} item(ns) de ${r.notas} nota(s) de ${mes} foram para ${nova}.`, 'Extensão trocada');
+  } catch (e) {
+    botao.disabled = false;
+    avisar(`Não consegui trocar: ${e.message}`);
+  }
 }
 
 /* ---- Voltar para o relatório e marcas de "aberta" (reunião 25/09) ----
