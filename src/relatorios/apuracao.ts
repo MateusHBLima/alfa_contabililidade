@@ -25,9 +25,22 @@ export const CRITERIOS: Record<TipoApuracao, { nome: string; cfops: string[]; al
     nome: 'DIFAL (uso e consumo)',
     cfops: ['1556', '2556', '1407', '2407'],
     aliquotas: [4, 12],
-    descricao: 'CFOP de entrada 1556, 2556, 1407 ou 2407 · ICMS de 4% ou 12% na nota',
+    descricao: 'CFOP de entrada 1556, 2556, 1407 ou 2407 · ICMS de 4% ou 12% na nota · fornecedor de fora do estado sem ICMS na nota (Simples) entra como 12%',
   },
 };
+
+/**
+ * DIFAL de fornecedor de fora do estado que veio sem ICMS (Simples) (09/12, Taís: "a gente
+ * acaba tendo que considerar como se fosse 12% e fazer o DIFAL para 17"). O item entra
+ * como se a nota tivesse 12%, e a tela diz que foi considerado.
+ */
+export const ALIQUOTA_SEM_ICMS = 12;
+
+/** Fornecedor de outro estado: pela UF da nota; sem UF, pelo CFOP de entrada (2xxx). */
+export function deForaDoEstado(ufFornecedor: string | null | undefined, ufEmpresa: string | null | undefined, cfop: string): boolean {
+  const f = String(ufFornecedor ?? '').trim().toUpperCase(), e = String(ufEmpresa ?? '').trim().toUpperCase();
+  return f && e ? f !== e : String(cfop ?? '').trim().startsWith('2');
+}
 
 export const ehTipoApuracao = (t: string): t is TipoApuracao => t === 'antecipacao' || t === 'difal';
 
@@ -58,7 +71,9 @@ export type NotaCandidata = {
   notaId: string; numero: string; serie: string | null; emissao: string; fornecedor: string | null; cnpj: string | null; uf: string | null;
   valorNota: number;
   /** Só os itens que entram no critério. */
-  itens: { nItem: number; descricao: string; ncm: string | null; cfop: string; aliquota: number; valorContabil: number; base: number; icms: number }[];
+  itens: { nItem: number; descricao: string; ncm: string | null; cfop: string; aliquota: number; valorContabil: number; base: number; icms: number; semIcms?: boolean }[];
+  /** Itens sem ICMS na nota que entraram como 12% (DIFAL, fornecedor de fora do estado). */
+  semIcmsNaNota: number;
   /** Itens da nota com o CFOP do critério mas outra alíquota: ficam de fora, para ela saber. */
   foraPelaAliquota: number;
   cfops: string[]; aliquotas: number[];
@@ -72,6 +87,7 @@ const centavos = (v: number) => Math.round(v * 100) / 100;
 export function montarCandidatas(
   tipo: TipoApuracao, itens: ItemApuracao[],
   marcas: Map<string, { situacao: 'fica' | 'sai'; por: string | null; em: string }>,
+  opcoes: { ufEmpresa?: string | null } = {},
 ): { notas: NotaCandidata[]; totais: { notas: number; fica: number; sai: number; conferir: number; valorContabil: number; base: number; icms: number; valorContabilFica: number; icmsFica: number } } {
   const crit = CRITERIOS[tipo];
   const porNota = new Map<string, NotaCandidata>();
@@ -79,14 +95,18 @@ export function montarCandidatas(
     if (!crit.cfops.includes(String(i.cfop ?? '').trim())) continue;
     const n = porNota.get(i.nota_id) ?? {
       notaId: i.nota_id, numero: i.numero, serie: i.serie, emissao: i.dh_emi, fornecedor: i.emit_nome, cnpj: i.emit_cnpj, uf: i.emit_uf,
-      valorNota: Number(i.valor_nota ?? 0), itens: [], foraPelaAliquota: 0, cfops: [], aliquotas: [],
+      valorNota: Number(i.valor_nota ?? 0), itens: [], foraPelaAliquota: 0, semIcmsNaNota: 0, cfops: [], aliquotas: [],
       valorContabil: 0, base: 0, icms: 0, situacao: 'conferir' as const, marcadoPor: null, marcadoEm: null,
     };
-    const aliq = aliquotaDoItem(i.base, i.icms);
+    let aliq = aliquotaDoItem(i.base, i.icms);
+    const semIcms = tipo === 'difal' && !(Number(i.icms ?? 0) > 0) && deForaDoEstado(i.emit_uf, opcoes.ufEmpresa, i.cfop);
+    if (semIcms) aliq = ALIQUOTA_SEM_ICMS;
     if (!aliquotaEntra(aliq, crit.aliquotas)) { n.foraPelaAliquota++; porNota.set(i.nota_id, n); continue; }
+    if (semIcms) n.semIcmsNaNota++;
     n.itens.push({
       nItem: i.n_item, descricao: i.descricao, ncm: i.ncm, cfop: i.cfop, aliquota: aliq!,
       valorContabil: Number(i.valor_contabil ?? 0), base: Number(i.base ?? 0), icms: Number(i.icms ?? 0),
+      ...(semIcms ? { semIcms: true } : {}),
     });
     porNota.set(i.nota_id, n);
   }

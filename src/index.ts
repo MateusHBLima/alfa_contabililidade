@@ -2780,7 +2780,7 @@ async function candidatasDaApuracao(c: any, empresaId: string, tipo: TipoApuraca
   }
   await garantirValoresFiscais(c, empresaId, competencia);
   const itens = bloqueada ? [] : await repo.itensParaApuracao(empresaId, competencia, crit.cfops);
-  const r = montarCandidatas(tipo, itens, await repo.marcasApuracao(empresaId, tipo, competencia));
+  const r = montarCandidatas(tipo, itens, await repo.marcasApuracao(empresaId, tipo, competencia), { ufEmpresa: empresa.uf ?? null });
   return { empresa, criterio: crit, aviso, ...r, brutos: itens };
 }
 
@@ -2819,23 +2819,27 @@ app.post('/api/empresas/:id/apuracao/difal/itc', async (c) => {
   const nota = r.notas.find((n) => n.notaId === corpo.data.notaId);
   if (!nota) return c.json({ erro: 'Esta nota não está entre as do DIFAL deste mês.' }, 404);
   const entram = new Set(nota.itens.map((i) => i.nItem));
+  // Alíquota interestadual de cada item: a da nota ou, sem ICMS (Simples de fora), 12%.
+  const daNota = new Map(nota.itens.map((i) => [i.nItem, i]));
   const itens = r.brutos.filter((i: any) => i.nota_id === nota.notaId && entram.has(Number(i.n_item)));
   if (itens.length > 200) return c.json({ erro: 'Nota com mais de 200 itens: calcule no ITC à mão.' }, 400);
 
   const itc = new SessaoItc(c.env.ITC_USUARIO, c.env.ITC_SENHA);
   const n = (v: unknown) => Number(v ?? 0) || 0;
   const cent = (v: number) => Math.round(v * 100) / 100;
-  const saida: (ResultadoItc & { nItem: number; descricao: string; aliquota: number; icmsNota: number })[] = [];
+  const saida: (ResultadoItc & { nItem: number; descricao: string; aliquota: number; icmsNota: number; semIcms?: boolean })[] = [];
   try {
     for (const i of itens) {
       const item = {
         valorProduto: n(i.valor_produto), frete: n(i.frete), seguro: n(i.seguro), outras: n(i.outras),
         desconto: n(i.desconto), ipi: n(i.ipi), base: n(i.base), icms: n(i.icms),
       };
-      const res = await itc.simular(camposDoItem(item, corpo.data.aliquotaInterna));
+      const cand = daNota.get(Number(i.n_item));
+      const aliquota = cand?.semIcms ? cand.aliquota : aliquotaInterestadual(item.base, item.icms);
+      const res = await itc.simular(camposDoItem(item, corpo.data.aliquotaInterna, aliquota));
       saida.push({
-        nItem: Number(i.n_item), descricao: i.descricao, aliquota: aliquotaInterestadual(item.base, item.icms),
-        icmsNota: item.icms, ...res,
+        nItem: Number(i.n_item), descricao: i.descricao, aliquota,
+        icmsNota: item.icms, ...res, ...(cand?.semIcms ? { semIcms: true } : {}),
       });
     }
   } catch (e) {

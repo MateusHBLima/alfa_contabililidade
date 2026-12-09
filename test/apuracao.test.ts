@@ -39,6 +39,21 @@ describe('09/10: antecipação e DIFAL — quais notas aparecem', () => {
     expect(r.notas.map((n) => [n.notaId, n.aliquotas])).toEqual([['a', [12]], ['b', [4]]]);
   });
 
+  it('09/12: DIFAL de fornecedor de fora do estado sem ICMS na nota (Simples) entra como 12%', () => {
+    const r = montarCandidatas('difal', [
+      item('a', '2556', 0, 0, { valor_produto: 1451.85, valor_contabil: 1451.85, emit_uf: 'BA' }),
+      item('b', '1556', 0, 0, { emit_uf: 'SC' }),
+      item('c', '2556', 100, 12, { emit_uf: 'PR' }), item('c', '2556', 0, 0, { emit_uf: 'PR', n_item: 2 }),
+      item('d', '2556', 0, 0, { emit_uf: null }),
+    ], new Map(), { ufEmpresa: 'SC' });
+    expect(r.notas.map((n) => [n.notaId, n.aliquotas, n.itens.length, n.semIcmsNaNota, n.foraPelaAliquota])).toEqual([
+      ['a', [12], 1, 1, 0], ['c', [12], 2, 1, 0], ['d', [12], 1, 1, 0],
+    ]);
+    expect(r.notas[0]!.itens[0]).toMatchObject({ aliquota: 12, semIcms: true, valorContabil: 1451.85, icms: 0 });
+    // Fornecedor do mesmo estado sem ICMS não tem DIFAL; antecipação não muda.
+    expect(montarCandidatas('antecipacao', [item('e', '2102', 0, 0, { emit_uf: 'BA' })], new Map(), { ufEmpresa: 'SC' }).notas).toEqual([]);
+  });
+
   it('Simples: os três tipos do cadastro e o antigo', () => {
     expect(['simples', 'simples_integral', 'simples_hibrido', 'simples_fora'].every(ehSimples)).toBe(true);
     expect(ehSimples('presumido')).toBe(false);

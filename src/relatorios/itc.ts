@@ -52,15 +52,16 @@ export function aliquotaInterestadual(base: number, icms: number): number {
 /**
  * Os campos do simulador para um item, do jeito que a tela do ITC manda (valores
  * "R$ 1.234,56", percentuais com vírgula, campo vazio quando é zero). O IPI vai como
- * percentual do subtotal, que é a base do IPI no simulador (campo 11).
+ * percentual do subtotal, que é a base do IPI no simulador (campo 11). Item sem ICMS na
+ * nota (Simples de fora do estado) vai com a alíquota considerada (12%), em `aliquotaInter`.
  */
-export function camposDoItem(it: ItemParaItc, aliquotaInterna: number): URLSearchParams {
+export function camposDoItem(it: ItemParaItc, aliquotaInterna: number, aliquotaInter?: number): URLSearchParams {
   const subtotal = centavos(it.valorProduto + it.frete + it.seguro + it.outras - it.desconto);
   const dinheiro = (v: number) => (v ? moedaBr(centavos(v)) : '');
   const pIpi = it.ipi > 0 && subtotal > 0 ? pctBr((it.ipi / subtotal) * 100, 4) : '';
   return new URLSearchParams({
     c1: moedaBr(centavos(it.valorProduto)), c2: dinheiro(it.frete), c3: dinheiro(it.seguro), c4: dinheiro(it.outras),
-    c5: dinheiro(it.desconto), c7: '', c9: String(aliquotaInterestadual(it.base, it.icms)), c12: pIpi,
+    c5: dinheiro(it.desconto), c7: '', c9: String(aliquotaInter ?? aliquotaInterestadual(it.base, it.icms)), c12: pIpi,
     c18: pctBr(aliquotaInterna), c22: '', Enviar: 'Calcular',
   });
 }

@@ -34,6 +34,9 @@ describe('DIFAL no simulador do ITCNET (09/11)', () => {
       c1: 'R$ 279,60', c2: '', c3: '', c4: '', c5: 'R$ 8,39', c7: '', c9: '12', c12: '13,001', c18: '17', c22: '', Enviar: 'Calcular',
     });
     // Sem IPI nem desconto, alíquota interna com casas.
+    // 09/12: sem ICMS na nota (Simples de fora do estado), vai a alíquota considerada.
+    expect(camposDoItem({ valorProduto: 1451.85, frete: 0, seguro: 0, outras: 0, desconto: 0, ipi: 0, base: 0, icms: 0 }, 17, 12).get('c9')).toBe('12');
+    expect(camposDoItem({ valorProduto: 1451.85, frete: 0, seguro: 0, outras: 0, desconto: 0, ipi: 0, base: 0, icms: 0 }, 17).get('c9')).toBe('0');
     const q = camposDoItem({ valorProduto: 1234.5, frete: 10, seguro: 0, outras: 0, desconto: 0, ipi: 0, base: 1244.5, icms: 49.78 }, 17.5);
     expect([q.get('c1'), q.get('c2'), q.get('c5'), q.get('c9'), q.get('c12'), q.get('c18')]).toEqual(['R$ 1.234,50', 'R$ 10,00', '', '4', '', '17,5']);
     expect(aliquotaInterestadual(0, 0)).toBe(0);

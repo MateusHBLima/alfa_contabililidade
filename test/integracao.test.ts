@@ -6091,6 +6091,31 @@ describe('09/10: antecipação e DIFAL — lista, marca e relatório para o clie
     }
   });
 
+  it('09/12: Simples de fora do estado sem ICMS aparece no DIFAL como 12% e vai ao ITC com 12%', async () => {
+    const [, , i3] = itens();
+    db.consultar("UPDATE itens SET v_bc_icms = 0, v_icms = 0 WHERE id = ?", i3.id);
+    // Mesmo estado (a nota é de SC): sem ICMS, não tem DIFAL.
+    expect((await lista('difal')).notas).toEqual([]);
+    db.consultar("UPDATE notas SET emit_uf = 'BA'");
+    const dif = await lista('difal');
+    expect(dif.notas.map((n: any) => [n.aliquotas, n.semIcmsNaNota, n.valorContabil, n.icms])).toEqual([[[12], 1, 38.4, 0]]);
+    const html = `<input name="c10" type="text" class="dinheiro" id="c10" value="R$ 4,61" disabled>
+      <input name="c17" type="text" class="dinheiro" id="c17" value="R$ 40,71" disabled>
+      <strong><u>Valor do DIFAL a ser recolhido</u></strong><td><b><u>R$ 2,31</u></b></td>
+      <strong><u>Valor Total do DIFAL</u></strong><td><b><u>R$ 2,31</u></b></td>`;
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => { urls.push(String(u)); return new Response(html, { status: 200 }); }));
+    try {
+      const r = await chamar(`/api/empresas/${empresaId}/apuracao/difal/itc`, 'POST', { competencia: '2026-07', notaId: dif.notas[0].notaId, aliquotaInterna: 17 }, { ITC_USUARIO: 'u', ITC_SENHA: 's' });
+      expect(r.status).toBe(200);
+      const j = (await r.json()) as any;
+      expect(j.itens[0]).toMatchObject({ aliquota: 12, semIcms: true, icmsNota: 0, icmsProprio: 4.61, total: 2.31 });
+      expect(new URL(urls[0]!).searchParams.get('c9')).toBe('12');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('separa as candidatas, guarda a marca (com trilha) e o relatório leva o resumo e o PDF de cada nota que fica', async () => {
     const ant = await lista('antecipacao');
     expect(ant.aviso).toBeNull();

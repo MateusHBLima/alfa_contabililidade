@@ -953,3 +953,12 @@ describe('tela: 04/12 — trocar a extensão de todas as notas do mês numa natu
     expect(readFileSync(new URL('../public/estilo.css', import.meta.url), 'utf8')).toContain('.rel-troca{');
   });
 });
+
+describe('tela: 09/12 — DIFAL de Simples de fora do estado considerado 12%', () => {
+  it('a linha diz que foi considerado 12% e a tabela do ITC marca o item', () => {
+    expect(APP).toContain('sem ICMS na nota (Simples), considerado 12%');
+    expect(APP).toContain("${i.semIcms ? ' *' : ''}");
+    expect(APP).toContain('calculado com a alíquota interestadual de 12%');
+    expect(APP).toContain('!x.itens?.some((i) => i.semIcms)');
+  });
+});
