@@ -6509,7 +6509,7 @@ function desenharApuracao() {
   cab.innerHTML = `<tr><th>Nota</th><th>Fornecedor</th><th class="num">Alíq.</th><th class="num">Valor contábil</th><th class="num">ICMS da nota</th>${comItc ? '<th class="num">DIFAL (ITC)</th>' : ''}<th>Fica?</th></tr>`;
   corpo.innerHTML = r.notas.map((n) => `<tr data-ap-nota="${esc(n.notaId)}" class="${n.situacao === 'fica' ? 'ap-fica' : n.situacao === 'sai' ? 'ap-sai' : ''}${ap.notaAberta === n.notaId ? ' ap-aberta' : ''}">
       <td class="mono">${esc(n.numero)}<span class="porque">${esc(dataCurta(n.emissao))}</span></td>
-      <td class="ap-forn">${esc(n.fornecedor ?? '')}<span class="porque">${esc(n.uf ?? '')} · CFOP ${esc(n.cfops.join(', '))} · ${n.itens.length} item(ns) entram${n.foraPelaAliquota ? ` · ${n.foraPelaAliquota} com outra alíquota ficam de fora` : ''}</span></td>
+      <td class="ap-forn">${esc(n.fornecedor ?? '')}<span class="porque">${esc(n.uf ?? '')} · CFOP ${esc(n.cfops.join(', '))} · ${n.itens.length} item(ns) entram${n.semIcmsNaNota ? ` · sem ICMS na nota (Simples), considerado 12%` : ''}${n.foraPelaAliquota ? ` · ${n.foraPelaAliquota} com outra alíquota ficam de fora` : ''}</span></td>
       <td class="num">${esc(n.aliquotas.map((a) => a + '%').join(', '))}</td>
       <td class="num">${moeda(n.valorContabil)}</td>
       <td class="num">${moeda(n.icms)}</td>
@@ -6529,7 +6529,8 @@ function itcCelula(notaId) {
   if (!x) return '';
   if (x.calculando) return '<span class="porque">calculando…</span>';
   if (x.erro) return `<span class="porque" title="${esc(x.erro)}">⚠ não calculou</span>`;
-  const icmsDiferente = Math.abs(x.total.icmsItc - x.total.icmsNota) >= 0.01;
+  // Sem ICMS na nota (Simples, considerado 12%) o ITC deduz o ICMS de 12%: não é diferença.
+  const icmsDiferente = !x.itens?.some((i) => i.semIcms) && Math.abs(x.total.icmsItc - x.total.icmsNota) >= 0.01;
   return `<b>${moeda(x.total.total)}</b>${icmsDiferente
     ? `<span class="porque" title="O ITC deduziu ICMS de ${moeda(x.total.icmsItc)} (a nota tem ${moeda(x.total.icmsNota)}): o simulador põe o IPI na base do ICMS próprio">ICMS ${moeda(x.total.icmsItc)}</span>` : ''}`;
 }
@@ -6591,8 +6592,8 @@ $('#ap-itc-tabela')?.addEventListener('click', () => {
     const somaItc = (k) => Math.round(x.itens.reduce((s, i) => s + Number(i[k] ?? 0), 0) * 100) / 100;
     return `<h2>NF ${esc(n.numero)} · ${esc(dataCurta(n.emissao))} · ${esc(n.fornecedor ?? '')}${n.uf ? ` (${esc(n.uf)})` : ''}</h2>
       <table><thead><tr><th>Item</th><th>Descrição</th><th>Alíq. inter.</th><th>Base ICMS</th><th>ICMS próprio</th><th>IPI</th><th>Base DIFAL</th><th>DIFAL</th><th>FCP</th><th>Total</th></tr></thead>
-      <tbody>${x.itens.map((i) => `<tr><td>${i.nItem}</td><td>${esc(i.descricao)}</td><td class="n">${pct(i.aliquota)}</td><td class="n">${moeda(i.baseIcms)}</td><td class="n">${moeda(i.icmsProprio)}</td><td class="n">${moeda(i.ipi)}</td><td class="n">${moeda(i.baseDifal)}</td><td class="n">${moeda(i.difal)}</td><td class="n">${moeda(i.fcp)}</td><td class="n"><b>${moeda(i.total)}</b></td></tr>`).join('')}</tbody>
-      <tfoot><tr><th colspan="3">Total da nota</th><th class="n">${moeda(somaItc('baseIcms'))}</th><th class="n">${moeda(somaItc('icmsProprio'))}</th><th class="n">${moeda(somaItc('ipi'))}</th><th class="n">${moeda(somaItc('baseDifal'))}</th><th class="n">${moeda(x.total.difal)}</th><th class="n">${moeda(x.total.fcp)}</th><th class="n">${moeda(x.total.total)}</th></tr></tfoot></table>`;
+      <tbody>${x.itens.map((i) => `<tr><td>${i.nItem}</td><td>${esc(i.descricao)}</td><td class="n">${pct(i.aliquota)}${i.semIcms ? ' *' : ''}</td><td class="n">${moeda(i.baseIcms)}</td><td class="n">${moeda(i.icmsProprio)}</td><td class="n">${moeda(i.ipi)}</td><td class="n">${moeda(i.baseDifal)}</td><td class="n">${moeda(i.difal)}</td><td class="n">${moeda(i.fcp)}</td><td class="n"><b>${moeda(i.total)}</b></td></tr>`).join('')}</tbody>
+      <tfoot><tr><th colspan="3">Total da nota</th><th class="n">${moeda(somaItc('baseIcms'))}</th><th class="n">${moeda(somaItc('icmsProprio'))}</th><th class="n">${moeda(somaItc('ipi'))}</th><th class="n">${moeda(somaItc('baseDifal'))}</th><th class="n">${moeda(x.total.difal)}</th><th class="n">${moeda(x.total.fcp)}</th><th class="n">${moeda(x.total.total)}</th></tr></tfoot></table>${x.itens.some((i) => i.semIcms) ? '<div class="sub">* Nota sem ICMS destacado (fornecedor do Simples de fora do estado): calculado com a alíquota interestadual de 12%.</div>' : ''}`;
   }).join('');
   const total = Math.round(feitas.reduce((s, n) => s + ap.itc[n.notaId].total.total, 0) * 100) / 100;
   const w = window.open('', '_blank');
