@@ -6,7 +6,7 @@ import { importarArquivos } from '../src/nfe/importador';
 import { TODAS_PERMISSOES, type Sessao } from '../src/auth/permissoes';
 import { gerarHashSenha } from '../src/auth/senha';
 import app from '../src/index';
-import { montarEntradas200, lerExtrasDoXml, textoCampo, cnpjFormatado, type NotaEntrada } from '../src/questor/leiaute200';
+import { montarEntradas200, lerExtrasDoXml, textoCampo, cnpjFormatado, meioPagamentoQuestor, type NotaEntrada } from '../src/questor/leiaute200';
 import { naturezaDoItem } from '../src/questor/entrada';
 import { configSyn, extrairToken, extrairDadoId, gruposPedidos, ClienteSyn } from '../src/questor/syn';
 
@@ -72,6 +72,14 @@ describe('leiaute 200 – Entradas (módulo puro)', () => {
     // Separadores proibidos saem do texto.
     expect(r[0]![1]).toBe('DISTRIBUIDORA INVENTADA LTDA');
     expect(r.find((l) => l[0] === 'H')).toEqual(['H', '00', '5303993', '001', '19/12/2026', '331,33']);
+  });
+
+  it('11/12: meio de pagamento só com código que o Questor aceita (o 21 derrubava a nota inteira)', () => {
+    expect(['01', '03', '05', '15', '17', '90', '99'].map(meioPagamentoQuestor)).toEqual(['01', '03', '05', '15', '17', '90', '99']);
+    expect(['20', '21', '22'].map(meioPagamentoQuestor)).toEqual(['17', '05', '99']);
+    expect(['1', '', null, 'X', '14', '77'].map(meioPagamentoQuestor)).toEqual(['01', '99', '99', '99', '99', '99']);
+    const c = registros(montarEntradas200([{ ...notaInventada(), tPag: '21' }], new Map())).find((l) => l[0] === 'C')!;
+    expect(c[31]).toBe('05');
   });
 
   it('na regra "manter" leva base, alíquota e ICMS, e o resto em Outras', () => {
