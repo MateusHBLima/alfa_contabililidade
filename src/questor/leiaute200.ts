@@ -117,6 +117,22 @@ export function tipoDoItem(cfop: string): string {
 
 const linha = (campos: string[]) => campos.join(';');
 
+/**
+ * Meio de pagamento (tPag do XML) do jeito que o Questor aceita. Código fora da lista dele
+ * derruba a nota inteira (11/12, print da Taís: "Campo: Meio de Pagamento Valor "21" não está
+ * contido na lista de valores para o campo MEIOPAGAMENTO"; caem junto naturezas e itens).
+ * Os códigos novos da NT 2023.004 vão para o equivalente de antes: 20 (PIX estático) → 17
+ * (PIX), 21 (crédito em loja) → 05 (crédito loja), 22 (pagamento eletrônico não informado) → 99.
+ * Qualquer outro desconhecido vai 99 (outros).
+ */
+const MEIOS_ACEITOS = new Set(['01', '02', '03', '04', '05', '10', '11', '12', '13', '15', '16', '17', '18', '19', '90', '99']);
+const MEIOS_NOVOS: Record<string, string> = { '20': '17', '21': '05', '22': '99' };
+export function meioPagamentoQuestor(tPag: string | null | undefined): string {
+  const t = String(tPag ?? '').trim();
+  const c = /^\d{1,2}$/.test(t) ? t.padStart(2, '0') : '';
+  return MEIOS_NOVOS[c] ?? (MEIOS_ACEITOS.has(c) ? c : '99');
+}
+
 function registroA(n: NotaEntrada): string {
   const f = n.fornecedor;
   const fone = soDigitos(f.fone);
@@ -158,7 +174,7 @@ function registroC(n: NotaEntrada): string {
     num2(t.valorContabil), '0,00', num2(t.ipi), '0,00', num2(t.valorContabil - t.ipi), '0,00', '0,00', '0,00',
     '55', soDigitos(n.chave), '', '',
     num2(t.desconto), '0,00', num2(t.frete), '0,00', num2(t.seguro), num2(t.outras),
-    'T', '0', /^[012]$/.test(n.indPag) ? n.indPag : '2', textoCampo(n.tPag || '99', 2), '0', '0',
+    'T', '0', /^[012]$/.test(n.indPag) ? n.indPag : '2', meioPagamentoQuestor(n.tPag), '0', '0',
     /^\d$/.test(n.modFrete) ? n.modFrete : '9', textoCampo(n.fornecedor.uf, 2),
   ];
   while (campos.length < 62) campos.push('');
