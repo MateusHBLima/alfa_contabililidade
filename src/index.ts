@@ -2801,10 +2801,13 @@ app.get('/api/empresas/:id/apuracao/:tipo', async (c) => {
 /**
  * DIFAL de uma nota pelo simulador do ITCNET (09/11, pedido do Mateus). Para cada item
  * da nota que entra no DIFAL, preenche o simulador com os valores do XML e traz o
- * resultado. Nada é gravado: o cálculo volta para a tela. Ver src/relatorios/itc.ts.
+ * resultado. Desde 16/12 (Taís: "na antecipação precisa ter também... que nem tem ali no
+ * Difal") vale igual para a antecipação. Nada é gravado: o cálculo volta para a tela. Ver src/relatorios/itc.ts.
  */
-app.post('/api/empresas/:id/apuracao/difal/itc', async (c) => {
+app.post('/api/empresas/:id/apuracao/:tipo/itc', async (c) => {
   exigir(c.get('sessao'), 'notas.editar_escrituracao');
+  const tipo = c.req.param('tipo');
+  if (!ehTipoApuracao(tipo)) return c.json({ erro: 'tipo desconhecido' }, 404);
   const corpo = z.object({
     competencia: z.string().regex(/^\d{4}-\d{2}$/),
     notaId: z.string().min(1),
@@ -2814,10 +2817,10 @@ app.post('/api/empresas/:id/apuracao/difal/itc', async (c) => {
   if (!c.env.ITC_USUARIO || !c.env.ITC_SENHA) {
     return c.json({ erro: 'O robô do ITC ainda não está configurado: falta cadastrar o login do ITCNET (ITC_USUARIO e ITC_SENHA) nos segredos do Cloudflare.' }, 400);
   }
-  const r = await candidatasDaApuracao(c, c.req.param('id'), 'difal', corpo.data.competencia);
+  const r = await candidatasDaApuracao(c, c.req.param('id'), tipo, corpo.data.competencia);
   if (!r) return c.json({ erro: 'empresa não encontrada' }, 404);
   const nota = r.notas.find((n) => n.notaId === corpo.data.notaId);
-  if (!nota) return c.json({ erro: 'Esta nota não está entre as do DIFAL deste mês.' }, 404);
+  if (!nota) return c.json({ erro: `Esta nota não está entre as da ${tipo === 'difal' ? 'DIFAL' : 'antecipação'} deste mês.` }, 404);
   const entram = new Set(nota.itens.map((i) => i.nItem));
   // Alíquota interestadual de cada item: a da nota ou, sem ICMS (Simples de fora), 12%.
   const daNota = new Map(nota.itens.map((i) => [i.nItem, i]));

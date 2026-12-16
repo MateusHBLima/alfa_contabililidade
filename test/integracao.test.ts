@@ -6116,6 +6116,28 @@ describe('09/10: antecipação e DIFAL — lista, marca e relatório para o clie
     }
   });
 
+  it('16/12: antecipação também calcula no ITC, com a alíquota da nota (4%)', async () => {
+    const ant = await lista('antecipacao');
+    const html = `<input name="c10" type="text" class="dinheiro" id="c10" value="R$ 3,40" disabled>
+      <input name="c17" type="text" class="dinheiro" id="c17" value="R$ 98,31" disabled>
+      <strong><u>Valor do DIFAL a ser recolhido</u></strong><td><b><u>R$ 13,31</u></b></td>
+      <strong><u>Valor Total do DIFAL</u></strong><td><b><u>R$ 13,31</u></b></td>`;
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => { urls.push(String(u)); return new Response(html, { status: 200 }); }));
+    try {
+      const url = `/api/empresas/${empresaId}/apuracao/antecipacao/itc`;
+      const r = await chamar(url, 'POST', { competencia: '2026-07', notaId: ant.notas[0].notaId, aliquotaInterna: 17 }, { ITC_USUARIO: 'u', ITC_SENHA: 's' });
+      expect(r.status).toBe(200);
+      const j = (await r.json()) as any;
+      expect(j.itens).toHaveLength(1);
+      expect(j.itens[0]).toMatchObject({ aliquota: 4, icmsNota: 3.4, total: 13.31 });
+      expect(new URL(urls[0]!).searchParams.get('c9')).toBe('4');
+      expect((await chamar(`/api/empresas/${empresaId}/apuracao/outro/itc`, 'POST', { competencia: '2026-07', notaId: 'x' }, { ITC_USUARIO: 'u', ITC_SENHA: 's' })).status).toBe(404);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('separa as candidatas, guarda a marca (com trilha) e o relatório leva o resumo e o PDF de cada nota que fica', async () => {
     const ant = await lista('antecipacao');
     expect(ant.aviso).toBeNull();
