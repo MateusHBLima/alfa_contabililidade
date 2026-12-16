@@ -6485,8 +6485,9 @@ function desenharApuracao() {
   const r = ap.ultimo;
   if (!r) return;
   const [cab, corpo, pe] = [$('#tbl-apuracao thead'), $('#tbl-apuracao tbody'), $('#tbl-apuracao tfoot')];
-  // DIFAL no ITC (09/11): só no DIFAL e para quem pode marcar as notas.
-  const comItc = ap.tipo === 'difal' && pode('notas.editar_escrituracao');
+  // DIFAL no ITC (09/11), e na antecipação também (16/12, Taís), para quem pode marcar as notas.
+  const comItc = pode('notas.editar_escrituracao');
+  const nomeItc = ap.tipo === 'difal' ? 'DIFAL' : 'Antecipação';
   $$('.ap-itc').forEach((e) => e.classList.toggle('hidden', !comItc));
   $('#tbl-apuracao').classList.toggle('com-itc', comItc);
   $('#ap-criterio').innerHTML = `<b>Quais notas aparecem:</b> ${esc(r.criterio.descricao)}. Conta o CFOP de entrada que você deu ao item.`;
@@ -6506,7 +6507,7 @@ function desenharApuracao() {
     return;
   }
   const podeMarcar = pode('notas.editar_escrituracao');
-  cab.innerHTML = `<tr><th>Nota</th><th>Fornecedor</th><th class="num">Alíq.</th><th class="num">Valor contábil</th><th class="num">ICMS da nota</th>${comItc ? '<th class="num">DIFAL (ITC)</th>' : ''}<th>Fica?</th></tr>`;
+  cab.innerHTML = `<tr><th>Nota</th><th>Fornecedor</th><th class="num">Alíq.</th><th class="num">Valor contábil</th><th class="num">ICMS da nota</th>${comItc ? `<th class="num">${nomeItc} (ITC)</th>` : ''}<th>Fica?</th></tr>`;
   corpo.innerHTML = r.notas.map((n) => `<tr data-ap-nota="${esc(n.notaId)}" class="${n.situacao === 'fica' ? 'ap-fica' : n.situacao === 'sai' ? 'ap-sai' : ''}${ap.notaAberta === n.notaId ? ' ap-aberta' : ''}">
       <td class="mono">${esc(n.numero)}<span class="porque">${esc(dataCurta(n.emissao))}</span></td>
       <td class="ap-forn">${esc(n.fornecedor ?? '')}<span class="porque">${esc(n.uf ?? '')} · CFOP ${esc(n.cfops.join(', '))} · ${n.itens.length} item(ns) entram${n.semIcmsNaNota ? ` · sem ICMS na nota (Simples), considerado 12%` : ''}${n.foraPelaAliquota ? ` · ${n.foraPelaAliquota} com outra alíquota ficam de fora` : ''}</span></td>
@@ -6539,7 +6540,7 @@ function itcPlacar() {
   if (ap.calculando) return `<span>Calculando no ITC: nota ${ap.calculando}</span>`;
   if (!feitas.length) return '';
   const total = Math.round(feitas.reduce((s, x) => s + x.total.total, 0) * 100) / 100;
-  return `<span>DIFAL no ITC (${feitas.length} nota(s), interna ${esc(String(feitas[0].aliquotaInterna).replace('.', ','))}%): <b>R$ ${moeda(total)}</b></span>`;
+  return `<span>${ap.tipo === 'difal' ? 'DIFAL' : 'Antecipação'} no ITC (${feitas.length} nota(s), interna ${esc(String(feitas[0].aliquotaInterna).replace('.', ','))}%): <b>R$ ${moeda(total)}</b></span>`;
 }
 
 $('#ap-itc')?.addEventListener('click', async () => {
@@ -6558,7 +6559,7 @@ $('#ap-itc')?.addEventListener('click', async () => {
     ap.itc[n.notaId] = { calculando: true };
     desenharApuracao();
     try {
-      ap.itc[n.notaId] = await api(`/api/empresas/${estado.empresaId}/apuracao/difal/itc`, {
+      ap.itc[n.notaId] = await api(`/api/empresas/${estado.empresaId}/apuracao/${ap.tipo}/itc`, {
         method: 'POST', body: JSON.stringify({ competencia: ap.competencia, notaId: n.notaId, aliquotaInterna: interna }),
       });
     } catch (e) {
@@ -6598,15 +6599,15 @@ $('#ap-itc-tabela')?.addEventListener('click', () => {
   const total = Math.round(feitas.reduce((s, n) => s + ap.itc[n.notaId].total.total, 0) * 100) / 100;
   const w = window.open('', '_blank');
   if (!w) return alerta('O navegador bloqueou a janela. Libere as janelas deste site e clique de novo.');
-  w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>DIFAL ${esc(empresa)} ${esc(mes)}</title>
+  w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${ap.tipo === 'difal' ? 'DIFAL' : 'Antecipação'} ${esc(empresa)} ${esc(mes)}</title>
     <style>body{font:12px/1.4 Arial,sans-serif;color:#111;margin:24px}h1{font-size:16px;margin:0 0 4px}h2{font-size:13px;margin:18px 0 6px}
     .sub{color:#555;margin-bottom:10px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:4px 6px;text-align:left}
     th{background:#f1f5f9}.n{text-align:right;white-space:nowrap}.tot{margin-top:18px;font-size:14px}@media print{button{display:none}}</style></head><body>
     <button onclick="print()" style="float:right">Imprimir / salvar PDF</button>
-    <h1>Cálculo do DIFAL — ${esc(empresa)}</h1>
+    <h1>Cálculo ${ap.tipo === 'difal' ? 'do DIFAL' : 'da antecipação do ICMS'} — ${esc(empresa)}</h1>
     <div class="sub">${esc(mes)} · alíquota interna ${pct(ap.itc[feitas[0].notaId].aliquotaInterna)} · calculado no simulador do ITC</div>
     ${blocos}
-    <div class="tot">Total do DIFAL a recolher (${feitas.length} nota${feitas.length === 1 ? '' : 's'}): <b>R$ ${moeda(total)}</b></div>
+    <div class="tot">Total ${ap.tipo === 'difal' ? 'do DIFAL' : 'da antecipação'} a recolher (${feitas.length} nota${feitas.length === 1 ? '' : 's'}): <b>R$ ${moeda(total)}</b></div>
     </body></html>`);
   w.document.close();
 });
