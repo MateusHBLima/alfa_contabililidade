@@ -23,9 +23,10 @@ export const CRITERIOS: Record<TipoApuracao, { nome: string; cfops: string[]; al
   },
   difal: {
     nome: 'DIFAL (uso e consumo)',
-    cfops: ['1556', '2556', '1407', '2407'],
+    // 16/12, Taís: compra para a prestação de serviço (1128/2128, RG Tecnologia) também tem DIFAL.
+    cfops: ['1556', '2556', '1407', '2407', '1128', '2128'],
     aliquotas: [4, 12],
-    descricao: 'CFOP de entrada 1556, 2556, 1407 ou 2407 · ICMS de 4% ou 12% na nota · fornecedor de fora do estado sem ICMS na nota (Simples) entra como 12%',
+    descricao: 'CFOP de entrada 1556, 2556, 1407, 2407, 1128 ou 2128 · ICMS de 4% ou 12% na nota · fornecedor de fora do estado sem ICMS na nota (Simples) entra como 12%',
   },
 };
 

@@ -54,6 +54,16 @@ describe('09/10: antecipação e DIFAL — quais notas aparecem', () => {
     expect(montarCandidatas('antecipacao', [item('e', '2102', 0, 0, { emit_uf: 'BA' })], new Map(), { ufEmpresa: 'SC' }).notas).toEqual([]);
   });
 
+  it('16/12: compra para prestação de serviço (1128/2128) entra no DIFAL como o 1556/2556', () => {
+    const r = montarCandidatas('difal', [
+      item('a', '2128', 100, 12, { emit_uf: 'SP' }), item('b', '1128', 100, 12, { emit_uf: 'SC' }),
+      item('c', '2128', 0, 0, { emit_uf: 'PR' }), item('d', '2128', 100, 7, { emit_uf: 'SP' }),
+    ], new Map(), { ufEmpresa: 'SC' });
+    expect(r.notas.map((n) => [n.notaId, n.cfops, n.aliquotas, n.semIcmsNaNota])).toEqual([
+      ['a', ['2128'], [12], 0], ['b', ['1128'], [12], 0], ['c', ['2128'], [12], 1],
+    ]);
+  });
+
   it('Simples: os três tipos do cadastro e o antigo', () => {
     expect(['simples', 'simples_integral', 'simples_hibrido', 'simples_fora'].every(ehSimples)).toBe(true);
     expect(ehSimples('presumido')).toBe(false);
