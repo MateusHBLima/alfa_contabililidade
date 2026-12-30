@@ -3,8 +3,10 @@
 # Antes de subir, criar no Portainer (uma vez):
 #   Secrets › sef_relay_token  — o mesmo valor do SEF_PONTE_TOKEN da Cloudflare
 #   Secrets › sef_relay_chave  — 64 caracteres hexadecimais (cifra os certificados em disco)
-#   Configs › sef_relay_v2     — o conteúdo de relay/relay.mjs (v2, 16/11: + consulta no ADN da NFS-e)
-# Código novo = config nova (sef_relay_v3, ...) e trocar o nome aqui embaixo.
+#   Secrets › sef_relay_saida  — o token que o instalador da saída pelo Brasil gera (30/12)
+#   Configs › sef_relay_v3     — o conteúdo de relay/relay.mjs (v3, 30/12: SEF pela saída do Brasil)
+# Voltar para o caminho direto = voltar para a sef_relay_v2 e tirar as 2 linhas da saída.
+# Código novo = config nova (sef_relay_v4, ...) e trocar o nome aqui embaixo.
 version: "3.8"
 
 services:
@@ -16,11 +18,13 @@ services:
       RELAY_DIR: /dados
       RELAY_TOKEN_FILE: /run/secrets/sef_relay_token
       RELAY_CHAVE_FILE: /run/secrets/sef_relay_chave
+      RELAY_SAIDA_TOKEN_FILE: /run/secrets/sef_relay_saida
     secrets:
       - sef_relay_token
       - sef_relay_chave
+      - sef_relay_saida
     configs:
-      - source: sef_relay_v2
+      - source: sef_relay_v3
         target: /app/relay.mjs
     volumes:
       - sef_relay_dados:/dados
@@ -61,7 +65,9 @@ secrets:
     external: true
   sef_relay_chave:
     external: true
+  sef_relay_saida:
+    external: true
 
 configs:
-  sef_relay_v2:
+  sef_relay_v3:
     external: true

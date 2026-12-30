@@ -62,9 +62,10 @@
     "QUESTOR_SYN_CNPJ": "57.873.413/0001-06"
   },
 
-  // Busca automática na SEF (01/10): a cada 15 minutos, uma empresa por vez.
+  // Busca automática na SEF (01/10): uma empresa por vez. 30/12: a cada 5 minutos das 7h às 20h
+  // (10h às 23h UTC). 68 empresas dão umas 6 horas.
   // Ver executarBuscaAutomatica em src/captura/captura.ts.
-  "triggers": { "crons": ["*/15 * * * *"] }
+  "triggers": { "crons": ["*/5 10-22 * * *"] }
 
   // Segredos (wrangler secret put):
   //   SESSION_SECRET  - assinatura do cookie de sessao
